@@ -22,7 +22,7 @@ import {
   describeModel, ensureLocal, localModelId, localModelInfo, readContextWindow, readJson, runningLocal, sendJson, stopLocalIfAgentOnly,
   type Engine, type LocalServer,
 } from "./api.ts";
-import { AcpConnection, type AgentHost } from "./acp.ts";
+import { AcpConnection, flushSessionsSync, type AgentHost } from "./acp.ts";
 import { agentSettings, HOME_DIR, ownJson, readState, type AgentSettings } from "./data.ts";
 import type { ReasoningSupport } from "./gguf.ts";
 import { certificateFingerprint, ensureCertificate } from "./tls.ts";
@@ -331,6 +331,8 @@ function stopListening() {
 
 /** As the daemon exits: everything down, and the service file saying off, so the bridge tells its client so. */
 export function stopAgentService() {
+  // A turn cut by the exit keeps what it had streamed: the throttled save may be up to a second behind.
+  flushSessionsSync();
   stopAdvertising();
   advertising = false;
   for (const connection of connections) connection.close(1001, "model-harness is stopping");

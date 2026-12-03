@@ -6,7 +6,8 @@
 // model over the same socket as MCP-over-ACP (`mcp/message`).
 // The protocol is docs/agent-service.md.
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdirSync, renameSync, writeFileSync } from "node:fs";
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { localModelInfo, describeModel, type LocalServer } from "./api.ts";
 import { DATA_DIR, isSafeId } from "./data.ts";
@@ -16,6 +17,8 @@ export const PROTOCOL_VERSION = 1;
 const SESSIONS_DIR = join(DATA_DIR, "agent-sessions");
 const COMMAND_TIMEOUT_MS = 120_000;
 const OUTPUT_LIMIT = 64 * 1024;
+// How often a streaming reply is written to disk, so a daemon that is killed or frozen mid-answer keeps what it had.
+const STREAM_SAVE_MS = 1000;
 
 export type Effort = "off" | "low" | "medium" | "high";
 const EFFORTS: Effort[] = ["off", "low", "medium", "high"];
@@ -74,6 +77,68 @@ function repairedHistory(history: ChatMessage[]): ChatMessage[] {
   return out;
 }
 
+const UNFINISHED = "The turn was cut before this call finished, so it may or may not have run. Check before relying on it.";
+
+/**
+ * A history a cut turn left behind, made whole: a reply cut before it said anything is dropped,
+ * and every tool call with no result gets one saying it was cut, right after the results that
+ * did come back, since the chat template wants every call answered. Safe to run on any history.
+ */
+function closeCut(history: ChatMessage[]): ChatMessage[] {
+  const out: ChatMessage[] = [];
+  for (let i = 0; i < history.length; i++) {
+    const message = history[i];
+    if (message.role === "assistant" && message.cut) {
+      if (!message.content && !message.reasoning_content) continue;
+      if (message.content === "") message.content = null;
+    }
+    out.push(message);
+    if (message.role !== "assistant" || !message.tool_calls?.length) continue;
+    const answered = new Set<string>();
+    while (history[i + 1]?.role === "tool") {
+      const result = history[++i];
+      if (result.tool_call_id) answered.add(result.tool_call_id);
+      out.push(result);
+    }
+    for (const call of message.tool_calls) if (!answered.has(call.id)) out.push({ role: "tool", tool_call_id: call.id, content: `Error: ${UNFINISHED}`, unfinished: true });
+  }
+  return out;
+}
+
+/**
+ * What the engine reads for the history: our own marks taken off, and the note that tells
+ * the model its last turn was cut put in front of the first user message after the cut.
+ * The note is built here, never stored, so the client never sees it in a replay.
+ */
+function engineMessages(history: ChatMessage[]) {
+  const out: Json[] = [];
+  for (let i = 0; i < history.length; i++) {
+    const { cut, unfinished: _u, afterCut, ...message } = history[i];
+    if (cut) {
+      // Its thinking goes in the note: the Qwen template drops reasoning from turns before the last user message.
+      delete message.reasoning_content;
+      if (!message.content) continue;
+    }
+    if (afterCut) message.content = `${cutNote(history, i)}\n\n${message.content ?? ""}`;
+    out.push(message);
+  }
+  return out;
+}
+
+function cutNote(history: ChatMessage[], userIndex: number) {
+  let last: ChatMessage | undefined;
+  for (let j = userIndex - 1; j >= 0 && history[j].role !== "user"; j--) if (history[j].role === "assistant") {
+    last = history[j];
+    break;
+  }
+  const lines = ["[model-harness: your previous turn was stopped before it finished: it was cancelled, or the connection or the service went away. Everything above is what you had done by then."];
+  if (last?.cut && last.content) lines.push("Your last reply above stops mid-way, where it was cut.");
+  if (history.slice(0, userIndex).some((m) => m.unfinished)) lines.push("A tool call marked as cut may or may not have run.");
+  if (last?.cut && last.reasoning_content) lines.push(`Your thinking when it was cut was:\n<thinking>\n${last.reasoning_content}\n</thinking>`);
+  lines.push("If the message below asks you to carry on, continue from exactly where you stopped and don't repeat what you already wrote or did.]");
+  return lines.join("\n");
+}
+
 type Json = Record<string, unknown>;
 
 interface McpServerEntry {
@@ -100,6 +165,12 @@ interface ChatMessage {
   reasoning_content?: string;
   tool_calls?: { id: string; type: "function"; function: { name: string; arguments: string } }[];
   tool_call_id?: string;
+  /** Ours, never sent to the engine. An assistant reply still streaming, or one a cut ended. */
+  cut?: boolean;
+  /** Ours: the result standing in for a tool call a cut ended before it finished. */
+  unfinished?: boolean;
+  /** Ours: the first user message after a cut turn, which the engine reads with a note in front. */
+  afterCut?: boolean;
 }
 
 interface ToolCallRecord {
@@ -120,6 +191,8 @@ interface SavedSession {
   toolCalls: Record<string, ToolCallRecord>;
   createdAt: number;
   updatedAt: number;
+  /** Set while a prompt runs and cleared when it ends normally, so a file that still has it was cut. */
+  turn?: { startedAt: number };
 }
 
 interface Session extends SavedSession {
@@ -130,7 +203,19 @@ interface Session extends SavedSession {
   terminals: Set<string>;
   /** Tool kinds "allow always" was answered for. */
   allowed: Set<string>;
+  /** The saves queued for this session, one at a time. */
+  saving?: Promise<void>;
+  saveTimer?: ReturnType<typeof setTimeout>;
+  /** Settles once the running prompt has ended and saved. */
+  settled?: Promise<void>;
 }
+
+/**
+ * Which connection holds each session, across the whole daemon. A session has one owner:
+ * loading it elsewhere ends the old owner's turn first, and only the owner writes its file,
+ * so a connection that wakes up late can't save over a newer copy.
+ */
+const owners = new Map<string, { session: Session; connection: AcpConnection }>();
 
 interface ClientCapabilities {
   fs?: { readTextFile?: boolean; writeTextFile?: boolean };
@@ -180,13 +265,48 @@ async function loadSaved(id: string): Promise<SavedSession | null> {
   }
 }
 
-async function save(session: Session) {
-  const { mcpServers: _m, tools: _t, running: _r, terminals: _te, allowed: _a, ...saved } = session;
-  saved.updatedAt = Date.now();
-  await mkdir(SESSIONS_DIR, { recursive: true });
-  const path = join(SESSIONS_DIR, `${session.id}.json`);
-  await writeFile(`${path}.tmp`, JSON.stringify(saved));
-  await (await import("node:fs/promises")).rename(`${path}.tmp`, path);
+function savedForm(session: Session): SavedSession {
+  session.updatedAt = Date.now();
+  const { id, cwd, modelId, effort, mode, systemPrompt, history, toolCalls, createdAt, updatedAt, turn } = session;
+  return { id, cwd, modelId, effort, mode, systemPrompt, history, toolCalls, createdAt, updatedAt, ...(turn ? { turn } : {}) };
+}
+
+/** Writes the session's file, after any save already queued for it. Nothing is written for a session another connection has taken over. */
+function save(session: Session): Promise<void> {
+  if (owners.get(session.id)?.session !== session) return Promise.resolve();
+  const run = (session.saving ?? Promise.resolve()).then(async () => {
+    if (owners.get(session.id)?.session !== session) return;
+    await mkdir(SESSIONS_DIR, { recursive: true });
+    const path = join(SESSIONS_DIR, `${session.id}.json`);
+    await writeFile(`${path}.tmp`, JSON.stringify(savedForm(session)));
+    await rename(`${path}.tmp`, path);
+  });
+  session.saving = run.catch(() => {});
+  return run;
+}
+
+/** A save within STREAM_SAVE_MS, however many times it is asked for meanwhile. */
+function saveSoon(session: Session) {
+  if (session.saveTimer) return;
+  session.saveTimer = setTimeout(() => {
+    session.saveTimer = undefined;
+    void save(session).catch(() => {});
+  }, STREAM_SAVE_MS);
+}
+
+/** Every session with a turn running, written at once: the daemon is exiting, and nothing async would finish. */
+export function flushSessionsSync() {
+  for (const { session } of owners.values()) {
+    if (!session.running) continue;
+    try {
+      mkdirSync(SESSIONS_DIR, { recursive: true });
+      const path = join(SESSIONS_DIR, `${session.id}.json`);
+      writeFileSync(`${path}.exit.tmp`, JSON.stringify(savedForm(session)));
+      renameSync(`${path}.exit.tmp`, path);
+    } catch {
+      // The data folder is gone; the throttled save has what it had.
+    }
+  }
 }
 
 /**
@@ -213,7 +333,13 @@ export class AcpConnection {
     transport.onClose(() => {
       for (const { reject } of this.pending.values()) reject(new Error("The connection closed"));
       this.pending.clear();
-      for (const session of this.sessions.values()) session.running?.abort();
+      for (const session of this.sessions.values()) {
+        session.running?.abort();
+        // Let go of it once the cut turn has saved, so a later load reads that copy.
+        void (session.settled ?? Promise.resolve()).then(() => {
+          if (owners.get(session.id)?.session === session) owners.delete(session.id);
+        });
+      }
     });
   }
 
@@ -377,6 +503,7 @@ export class AcpConnection {
       allowed: new Set(),
     };
     this.sessions.set(session.id, session);
+    owners.set(session.id, { session, connection: this });
     await save(session);
     session.tools = await this.listMcpTools(session);
     this.log(`session ${session.id.slice(0, 8)} new for ${this.clientName} · ${model.id} · ${session.mcpServers.length} MCP server(s), ${session.tools.length} tool(s)`);
@@ -385,6 +512,16 @@ export class AcpConnection {
 
   private async loadSession(params: Json) {
     const id = typeof params.sessionId === "string" ? params.sessionId : "";
+    // Held elsewhere, say by a connection a frozen daemon has only just seen drop: its turn ends and saves first.
+    const prior = owners.get(id);
+    if (prior) {
+      prior.session.running?.abort();
+      await prior.session.settled;
+      await prior.session.saving;
+      clearTimeout(prior.session.saveTimer);
+      prior.connection.sessions.delete(id);
+      owners.delete(id);
+    }
     const saved = await loadSaved(id);
     if (!saved) throw new RpcError(-32602, `No saved session ${id}`);
     const meta = this.meta(params);
@@ -401,8 +538,9 @@ export class AcpConnection {
     };
     const models = await this.host.exposedModels();
     if (!models.some((m) => m.id === session.modelId)) session.modelId = models.find((m) => m.id === meta.model)?.id ?? models[0]?.id ?? session.modelId;
-    session.history = repairedHistory(session.history);
+    session.history = closeCut(repairedHistory(session.history));
     this.sessions.set(session.id, session);
+    owners.set(session.id, { session, connection: this });
     // Replay the conversation, as the spec asks, before answering.
     for (const message of session.history) {
       if (message.role === "user" && message.content) this.update(session, { sessionUpdate: "user_message_chunk", content: text(message.content) });
@@ -423,7 +561,7 @@ export class AcpConnection {
             toolCallId: call.id,
             title: record?.title ?? call.function.name,
             kind: record?.kind ?? "other",
-            status: "completed",
+            status: result?.unfinished ? "failed" : "completed",
             locations: record?.locations ?? [],
             rawInput,
             content: result?.content ? [{ type: "content", content: text(result.content) }] : [],
@@ -433,7 +571,7 @@ export class AcpConnection {
     }
     session.tools = await this.listMcpTools(session);
     await save(session);
-    this.log(`session ${session.id.slice(0, 8)} loaded for ${this.clientName} · ${session.history.length} message(s)`);
+    this.log(`session ${session.id.slice(0, 8)} loaded for ${this.clientName} · ${session.history.length} message(s)${session.turn ? " · its last turn was cut" : ""}`);
     return await this.sessionState(session);
   }
 
@@ -599,7 +737,13 @@ export class AcpConnection {
       session.running = undefined;
       throw new RpcError(-32000, `The session's model ${session.modelId} is no longer exposed`);
     }
-    session.history.push({ role: "user", content: this.userText(blocks) });
+    let settle = () => {};
+    session.settled = new Promise<void>((resolve) => (settle = resolve));
+    // A turn that was cut (the switch, the client gone, the engine dead, the daemon killed) left `turn` set.
+    const afterCut = !!session.turn;
+    session.history = closeCut(session.history);
+    session.history.push({ role: "user", content: this.userText(blocks), ...(afterCut ? { afterCut } : {}) });
+    session.turn = { startedAt: Date.now() };
     await save(session);
     let stopReason = "end_turn";
     let acquired = false;
@@ -625,9 +769,11 @@ export class AcpConnection {
         for (const call of turn.message.tool_calls) {
           if (controller.signal.aborted) break;
           const result = await this.runTool(session, call);
+          // A call the cut ended is left unanswered here, and closeCut records it as cut.
+          if (controller.signal.aborted) break;
           session.history.push({ role: "tool", tool_call_id: call.id, content: result });
+          await save(session);
         }
-        await save(session);
       }
     } catch (error) {
       // A turn the engine could not run (context exceeded, engine gone) is the prompt's error, not a
@@ -635,10 +781,14 @@ export class AcpConnection {
       if (!controller.signal.aborted) failure = error as Error;
     } finally {
       if (acquired) this.host.release();
+      clearTimeout(session.saveTimer);
+      session.saveTimer = undefined;
+      if (!controller.signal.aborted && !failure) session.turn = undefined;
       session.running = undefined;
       for (const terminalId of session.terminals) void this.request("terminal/kill", { sessionId: session.id, terminalId }).catch(() => {});
       session.terminals.clear();
-      await save(session);
+      await save(session).catch(() => {});
+      settle();
     }
     if (controller.signal.aborted) stopReason = "cancelled";
     if (failure) {
@@ -652,7 +802,7 @@ export class AcpConnection {
   private async modelTurn(session: Session, engine: LocalServer, tools: Json[], reasoning: Json, signal: AbortSignal) {
     const body: Json = {
       model: engine.model.split(/[\\/]/).pop()?.replace(/\.gguf$/i, ""),
-      messages: [{ role: "system", content: this.systemPrompt(session) }, ...session.history],
+      messages: [{ role: "system", content: this.systemPrompt(session) }, ...engineMessages(session.history)],
       stream: true,
       stream_options: { include_usage: true },
       ...reasoning,
@@ -675,6 +825,16 @@ export class AcpConnection {
       throw new Error(`${engine.engine} answered ${response.status}${message ? `: ${message}` : ""}`);
     }
     const message: ChatMessage = { role: "assistant", content: "" };
+    const callBase = session.history.length;
+    // The reply joins the history at its first token, marked cut until it ends, and is saved as it grows:
+    // a daemon that is killed or frozen mid-answer keeps what the model had said.
+    const keep = () => {
+      if (!message.cut) {
+        message.cut = true;
+        session.history.push(message);
+      }
+      saveSoon(session);
+    };
     let thought = "";
     const calls = new Map<number, { id: string; name: string; arguments: string }>();
     let finish: string | null = null;
@@ -705,10 +865,13 @@ export class AcpConnection {
         const delta = asObject(choice.delta);
         if (typeof delta.reasoning_content === "string" && delta.reasoning_content) {
           thought += delta.reasoning_content;
+          message.reasoning_content = thought;
+          keep();
           this.update(session, { sessionUpdate: "agent_thought_chunk", content: text(delta.reasoning_content) });
         }
         if (typeof delta.content === "string" && delta.content) {
           message.content += delta.content;
+          keep();
           this.update(session, { sessionUpdate: "agent_message_chunk", content: text(delta.content) });
         }
         for (const part of Array.isArray(delta.tool_calls) ? (delta.tool_calls as Json[]) : []) {
@@ -724,14 +887,16 @@ export class AcpConnection {
     }
     if (thought) message.reasoning_content = thought;
     if (calls.size) {
-      message.tool_calls = [...calls.entries()].sort(([a], [b]) => a - b).map(([i, c]) => ({ id: c.id || `call_${session.history.length}_${i}`, type: "function" as const, function: { name: c.name, arguments: c.arguments || "{}" } }));
+      message.tool_calls = [...calls.entries()].sort(([a], [b]) => a - b).map(([i, c]) => ({ id: c.id || `call_${callBase}_${i}`, type: "function" as const, function: { name: c.name, arguments: c.arguments || "{}" } }));
     }
     if (!message.content) message.content = null;
     // A call cut short by max_tokens, or one whose arguments never parsed, would poison every later turn: the engine's
     // chat template rejects the whole history when a stored call's arguments aren't JSON. So the call is run (and
     // reported failed) from the message as the model wrote it, but the history keeps only calls that replay.
-    const stored = finish === "length" ? { ...message, tool_calls: undefined } : repairedMessage(message);
-    if (stored.tool_calls?.length || stored.content || stored.reasoning_content) session.history.push(stored);
+    const { cut: _cut, ...whole } = finish === "length" ? { ...message, tool_calls: undefined } : repairedMessage(message);
+    const at = session.history.indexOf(message);
+    if (at >= 0) session.history.splice(at, 1);
+    if (whole.tool_calls?.length || whole.content || whole.reasoning_content) session.history.push(whole);
     return { message, finish, usage };
   }
 

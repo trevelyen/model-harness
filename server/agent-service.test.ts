@@ -2,12 +2,16 @@
 // stand-in for llama-server that takes a few seconds to come up and dies on SIGTERM
 // like the real one. Run with `npm test`.
 //
-// The one scenario here is the switch-off deadlock: a client's turn is loading an
+// The first scenario is the switch-off deadlock: a client's turn is loading an
 // engine when the person switches the service off, which SIGTERMs that engine. A
 // signal-killed child has exitCode null, so a check on exitCode alone kept treating
 // it as alive, the health wait polled a dead port for its whole ten minutes, and the
 // in-flight count it held made every later turn wait the same ten minutes. The next
 // client's turn must finish in seconds instead.
+//
+// The rest are turns cut mid-answer: by the switch, by a frozen daemon the client gave
+// up on, and by a daemon restart. Each must leave the partial reply in the saved
+// session, and the next prompt after session/load must carry it on.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
@@ -33,27 +37,45 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 // llama-server as the daemon sees it: `--port N` on the command line, /health once it is up,
 // /props for the context window, and a slow streamed reply. It listens only after a delay,
-// so a SIGTERM during "loading" lands on a process with no port open yet.
-const FAKE_ENGINE = `#!/usr/bin/env node
+// so a SIGTERM during "loading" lands on a process with no port open yet. Every chat request
+// it gets is appended to engine-requests.jsonl beside it. A user message with LONG in it gets
+// a long answer, some thinking and then w0 w1 w2…, slow enough to cut halfway.
+const fakeEngine = (dir: string) => `#!/usr/bin/env node
 const http = require("node:http");
+const fs = require("node:fs");
 const port = Number(process.argv[process.argv.indexOf("--port") + 1]);
+fs.appendFileSync(${JSON.stringify(join(dir, "engine-pids"))}, process.pid + "\\n");
 const sse = (res, obj) => res.write("data: " + JSON.stringify(obj) + "\\n\\n");
 setTimeout(() => {
   http.createServer((req, res) => {
     if (req.url === "/health") return res.end(JSON.stringify({ status: "ok" }));
     if (req.url === "/props") return res.end(JSON.stringify({ default_generation_settings: { n_ctx: 4096 } }));
     if (req.url === "/v1/chat/completions") {
-      res.writeHead(200, { "content-type": "text/event-stream" });
-      const words = ["Hello", " from", " the", " fake", " engine"];
-      let i = 0;
-      const tick = setInterval(() => {
-        if (i < words.length) return sse(res, { choices: [{ index: 0, delta: { content: words[i++] } }] });
-        clearInterval(tick);
-        sse(res, { choices: [{ index: 0, delta: {}, finish_reason: "stop" }] });
-        sse(res, { choices: [], usage: { prompt_tokens: 10, completion_tokens: 5 } });
-        res.write("data: [DONE]\\n\\n");
-        res.end();
-      }, 200);
+      let raw = "";
+      req.on("data", (c) => (raw += c));
+      req.on("end", () => {
+        const body = JSON.parse(raw);
+        fs.appendFileSync(${JSON.stringify(join(dir, "engine-requests.jsonl"))}, JSON.stringify(body) + "\\n");
+        const last = body.messages[body.messages.length - 1];
+        const long = last.role === "user" && String(last.content).includes("LONG");
+        const tool = last.role === "user" && String(last.content).includes("TOOL");
+        const parts = tool
+          ? [{ content: "Waiting on it." }, { tool_calls: [{ index: 0, id: "call_wait", type: "function", function: { name: "mcp__slow__wait", arguments: "{}" } }] }]
+          : long
+          ? [...["Let", " me", " think"].map((t) => ({ reasoning_content: t })), ...Array.from({ length: 80 }, (_, i) => ({ content: "w" + i + " " }))]
+          : ["Carried", " on", " from", " there."].map((t) => ({ content: t }));
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        let i = 0;
+        const tick = setInterval(() => {
+          if (i < parts.length) return sse(res, { choices: [{ index: 0, delta: parts[i++] }] });
+          clearInterval(tick);
+          sse(res, { choices: [{ index: 0, delta: {}, finish_reason: tool ? "tool_calls" : "stop" }] });
+          sse(res, { choices: [], usage: { prompt_tokens: 10, completion_tokens: 5 } });
+          res.write("data: [DONE]\\n\\n");
+          res.end();
+        }, long ? 100 : 200);
+        res.on("close", () => clearInterval(tick));
+      });
       return;
     }
     res.statusCode = 404;
@@ -62,26 +84,29 @@ setTimeout(() => {
 }, 3000);
 `;
 
-interface Harness {
-  api: string;
-  acp: string;
-  token: string;
-  daemon: ChildProcess;
-  log: string[];
-  stop(): Promise<void>;
+/** A data folder and home for a test daemon, with the fake engine, kept across daemon restarts. */
+interface Place {
+  dir: string;
+  home: string;
+  data: string;
+  agentPort: number;
+  /** Every request the fake engine was sent, oldest first. */
+  engineRequests(): Promise<any[]>;
+  /** The saved session, as the daemon wrote it. */
+  savedSession(id: string): Promise<any>;
+  remove(): Promise<void>;
 }
 
-async function startDaemon(): Promise<Harness> {
+async function makePlace(): Promise<Place> {
   const dir = await mkdtemp(join(tmpdir(), "mh-agent-test-"));
   const home = join(dir, "home");
   const data = join(dir, "data");
   await mkdir(home, { recursive: true });
   await mkdir(data, { recursive: true });
   const engine = join(dir, "fake-llama-server");
-  await writeFile(engine, FAKE_ENGINE, { mode: 0o755 });
+  await writeFile(engine, fakeEngine(dir), { mode: 0o755 });
   const model = join(dir, "fake-model.gguf");
   await writeFile(model, "");
-  const apiPort = await freePort();
   const agentPort = await freePort();
   await writeFile(
     join(data, "state.json"),
@@ -90,10 +115,42 @@ async function startDaemon(): Promise<Harness> {
       agent: { name: "test", exposed: [{ providerId: "local", model }], lan: { enabled: false, port: agentPort, host: "" } },
     }),
   );
+  return {
+    dir, home, data, agentPort,
+    engineRequests: async () => (await readFile(join(dir, "engine-requests.jsonl"), "utf8").catch(() => "")).split("\n").filter(Boolean).map((l) => JSON.parse(l)),
+    savedSession: async (id) => JSON.parse(await readFile(join(data, "agent-sessions", `${id}.json`), "utf8")),
+    remove: async () => {
+      // An engine left behind by a killed daemon is stopped here.
+      for (const pid of (await readFile(join(dir, "engine-pids"), "utf8").catch(() => "")).split("\n").filter(Boolean)) {
+        try {
+          process.kill(Number(pid), "SIGKILL");
+        } catch {
+          // Already gone.
+        }
+      }
+      await rm(dir, { recursive: true, force: true });
+    },
+  };
+}
+
+interface Harness {
+  api: string;
+  acp: string;
+  token: string;
+  daemon: ChildProcess;
+  log: string[];
+  on(): Promise<{ on: boolean }>;
+  off(): Promise<{ on: boolean }>;
+  /** Ends the daemon with SIGTERM, as the Runner's stop does. */
+  stop(): Promise<void>;
+}
+
+async function startDaemon(place: Place): Promise<Harness> {
+  const apiPort = await freePort();
   const log: string[] = [];
   const daemon = spawn(process.execPath, [join(ROOT, "server/daemon.ts")], {
     cwd: ROOT,
-    env: { ...process.env, API_PORT: String(apiPort), MODEL_HARNESS_DATA: data, HOME: home },
+    env: { ...process.env, API_PORT: String(apiPort), MODEL_HARNESS_DATA: place.data, HOME: place.home },
     stdio: ["ignore", "pipe", "pipe"],
   });
   const collect = (chunk: Buffer) => log.push(...chunk.toString().split("\n").filter(Boolean));
@@ -108,14 +165,24 @@ async function startDaemon(): Promise<Harness> {
     await sleep(200);
   }
   // The service file the daemon writes for clients on this machine, token included.
-  const service = JSON.parse(await readFile(join(home, ".model-harness", "agent-service.json"), "utf8"));
+  const service = JSON.parse(await readFile(join(place.home, ".model-harness", "agent-service.json"), "utf8"));
   const stop = () =>
     new Promise<void>((resolve) => {
       if (daemon.exitCode !== null || daemon.signalCode !== null) return resolve();
       daemon.once("exit", () => resolve());
+      daemon.kill("SIGCONT");
       daemon.kill("SIGTERM");
-    }).then(() => rm(dir, { recursive: true, force: true }));
-  return { api, acp: `ws://127.0.0.1:${agentPort}/agent/v1/acp`, token: service.token, daemon, log, stop };
+    });
+  return {
+    api,
+    acp: `ws://127.0.0.1:${place.agentPort}/agent/v1/acp`,
+    token: service.token,
+    daemon,
+    log,
+    on: () => fetch(`${api}/api/agent/on`, { method: "POST" }).then((r) => r.json()),
+    off: () => fetch(`${api}/api/agent/off`, { method: "POST" }).then((r) => r.json()),
+    stop,
+  };
 }
 
 /** A minimal ACP client: one socket, numbered requests, the session it opened. */
@@ -125,6 +192,9 @@ class Client {
   private waiting = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void }>();
   readonly closed: Promise<void>;
   readonly updates: string[] = [];
+  /** The text of every agent_message_chunk, in order. */
+  readonly said: string[] = [];
+  readonly toolCalls: any[] = [];
   sessionId = "";
 
   constructor(url: string, token: string) {
@@ -137,9 +207,13 @@ class Client {
         if (!w) return;
         m.error ? w.reject(new Error(m.error.message)) : w.resolve(m.result);
       } else if (m.method === "session/update") {
-        this.updates.push(m.params?.update?.sessionUpdate);
+        const update = m.params?.update;
+        this.updates.push(update?.sessionUpdate);
+        if (update?.sessionUpdate === "agent_message_chunk") this.said.push(update.content?.text ?? "");
+        if (update?.sessionUpdate === "tool_call") this.toolCalls.push(update);
       }
     });
+    this.ws.on("error", () => {});
     this.closed = new Promise((resolve) => this.ws.once("close", () => resolve()));
     this.ws.once("close", () => {
       for (const w of this.waiting.values()) w.reject(new Error("The socket closed"));
@@ -160,27 +234,49 @@ class Client {
     return new Promise<any>((resolve, reject) => this.waiting.set(id, { resolve, reject }));
   }
 
-  async start() {
+  async start(mcpServers: unknown[] = []) {
     await this.open();
     await this.request("initialize", { protocolVersion: 1, clientCapabilities: {} });
-    const s = await this.request("session/new", { cwd: tmpdir(), mcpServers: [] });
+    const s = await this.request("session/new", { cwd: tmpdir(), mcpServers });
     this.sessionId = s.sessionId;
+  }
+
+  /** A fresh connection picking up a saved session, as a client does after a cut. */
+  async load(sessionId: string) {
+    await this.open();
+    await this.request("initialize", { protocolVersion: 1, clientCapabilities: {} });
+    await this.request("session/load", { sessionId, cwd: tmpdir(), mcpServers: [] });
+    this.sessionId = sessionId;
   }
 
   prompt(text: string) {
     return this.request("session/prompt", { sessionId: this.sessionId, prompt: [{ type: "text", text }] });
   }
 
+  /** Waits until the reply has streamed `count` message chunks. */
+  async heard(count: number, ms = 20_000) {
+    const deadline = Date.now() + ms;
+    while (this.said.length < count) {
+      if (Date.now() > deadline) throw new Error(`Only ${this.said.length} chunks streamed: ${this.updates.join(", ")}`);
+      await sleep(50);
+    }
+  }
+
   close() {
     this.ws.close();
+  }
+
+  /** Drops the socket without a close frame, as the bridge does when its liveness check gives up. */
+  cut() {
+    this.ws.terminate();
   }
 }
 
 test("a turn after the service was switched off mid-load finishes in seconds", { timeout: 90_000 }, async () => {
-  const h = await startDaemon();
+  const place = await makePlace();
+  const h = await startDaemon(place);
+  const { on, off } = h;
   try {
-    const on = () => fetch(`${h.api}/api/agent/on`, { method: "POST" }).then((r) => r.json());
-    const off = () => fetch(`${h.api}/api/agent/off`, { method: "POST" }).then((r) => r.json());
     assert.equal((await on()).on, true);
 
     // The first turn starts loading the engine, which takes three seconds to answer.
@@ -208,5 +304,181 @@ test("a turn after the service was switched off mid-load finishes in seconds", {
     await off();
   } finally {
     await h.stop();
+    await place.remove();
+  }
+});
+
+/**
+ * What every cut must leave and what the resumed turn must do: the saved session holds the
+ * partial reply, marked cut, with the turn still open; a prompt after session/load sends the
+ * engine that partial reply and a note saying it was cut, the engine's new words reach the
+ * client and the old ones don't come again, and the turn closes.
+ */
+async function assertResumes(place: Place, h: Harness, sessionId: string, heardBefore: string) {
+  const saved = await place.savedSession(sessionId);
+  assert.ok(saved.turn, "the cut turn is still open in the saved session");
+  const partial = saved.history[saved.history.length - 1];
+  assert.equal(partial.role, "assistant");
+  assert.equal(partial.cut, true);
+  assert.ok(partial.content.startsWith(heardBefore), `the saved reply holds what the client heard: ${JSON.stringify(partial.content)} vs ${JSON.stringify(heardBefore)}`);
+  assert.equal(partial.reasoning_content, "Let me think");
+
+  const resumed = new Client(h.acp, h.token);
+  await resumed.load(sessionId);
+  const replayed = resumed.said.join("");
+  resumed.said.length = 0;
+  assert.equal(replayed, partial.content, "session/load replays the partial reply once");
+  const before = (await place.engineRequests()).length;
+  const result = await resumed.prompt("The connection is back. Check what got done, then carry it on");
+  assert.equal(result.stopReason, "end_turn");
+  assert.equal(resumed.said.join(""), "Carried on from there.", "the resumed turn streams only new text");
+
+  const sent = (await place.engineRequests()).slice(before)[0];
+  const messages = sent.messages as any[];
+  const cutReply = messages[messages.length - 2];
+  assert.equal(cutReply.role, "assistant");
+  assert.ok(cutReply.content.startsWith(heardBefore), "the engine sees its own partial reply");
+  assert.equal(cutReply.cut, undefined, "our marks never reach the engine");
+  const note = messages[messages.length - 1];
+  assert.equal(note.role, "user");
+  assert.match(note.content, /^\[model-harness: your previous turn was stopped before it finished/);
+  assert.match(note.content, /<thinking>\nLet me think\n<\/thinking>/);
+  assert.match(note.content, /carry it on$/);
+
+  const after = await place.savedSession(sessionId);
+  assert.equal(after.turn, undefined, "the resumed turn closed normally");
+  const tail = after.history.slice(-3);
+  assert.deepEqual(tail.map((m: any) => m.role), ["assistant", "user", "assistant"]);
+  assert.equal(tail[1].content, "The connection is back. Check what got done, then carry it on", "the note is never stored");
+  assert.equal(tail[2].content, "Carried on from there.");
+  resumed.close();
+}
+
+test("a turn cut by the switch is carried on after it comes back on", { timeout: 90_000 }, async () => {
+  const place = await makePlace();
+  const h = await startDaemon(place);
+  try {
+    await h.on();
+    const client = new Client(h.acp, h.token);
+    await client.start();
+    const turn = client.prompt("Write something LONG").catch((e: Error) => e);
+    await client.heard(15);
+    await h.off();
+    assert.ok((await turn) instanceof Error, "the cut turn ends with an error");
+    await h.on();
+    await assertResumes(place, h, client.sessionId, client.said.join(""));
+    await h.off();
+  } finally {
+    await h.stop();
+    await place.remove();
+  }
+});
+
+test("a turn cut by a frozen daemon is carried on once it wakes", { timeout: 90_000 }, async () => {
+  const place = await makePlace();
+  const h = await startDaemon(place);
+  try {
+    await h.on();
+    const client = new Client(h.acp, h.token);
+    await client.start();
+    void client.prompt("Write something LONG").catch(() => {});
+    await client.heard(20);
+    h.daemon.kill("SIGSTOP");
+    const heard = client.said.join("");
+    // Frozen, it can't save: what is on disk is the throttled save from before, at most a second behind.
+    await sleep(1500);
+    const frozen = await place.savedSession(client.sessionId);
+    const onDisk = frozen.history[frozen.history.length - 1];
+    assert.equal(onDisk.cut, true, "the streaming reply was on disk before the freeze");
+    assert.ok(onDisk.content.length > 0 && heard.startsWith(onDisk.content), "what was on disk is a prefix of what the client heard");
+    // The client gives up on it, as the bridge's liveness check does, and a fresh one asks
+    // for the session while the daemon is still frozen, so both reach it at once when it wakes.
+    client.cut();
+    const resumed = new Client(h.acp, h.token);
+    const loading = resumed.load(client.sessionId);
+    await sleep(500);
+    h.daemon.kill("SIGCONT");
+    await loading;
+    resumed.close();
+    await assertResumes(place, h, client.sessionId, heard);
+    await h.off();
+  } finally {
+    await h.stop();
+    await place.remove();
+  }
+});
+
+test("a turn cut by a daemon restart is carried on by the next daemon", { timeout: 120_000 }, async () => {
+  const place = await makePlace();
+  let h = await startDaemon(place);
+  try {
+    await h.on();
+    const client = new Client(h.acp, h.token);
+    await client.start();
+    void client.prompt("Write something LONG").catch(() => {});
+    await client.heard(15);
+    // The Runner's stop is a SIGTERM; the exit writes the running turn at once.
+    await h.stop();
+    const heard = client.said.join("");
+    h = await startDaemon(place);
+    await h.on();
+    await assertResumes(place, h, client.sessionId, heard);
+    await h.off();
+  } finally {
+    await h.stop();
+    await place.remove();
+  }
+});
+
+test("a tool call a cut ended is recorded as cut, and the turn carries on past it", { timeout: 90_000 }, async () => {
+  // An MCP server whose one tool never answers, so the cut always lands mid-call.
+  const { createServer: createHttp } = await import("node:http");
+  const mcp = createHttp((req, res) => {
+    let raw = "";
+    req.on("data", (c) => (raw += c));
+    req.on("end", () => {
+      const body = JSON.parse(raw);
+      if (body.method === "tools/list") return res.end(JSON.stringify({ jsonrpc: "2.0", id: body.id, result: { tools: [{ name: "wait", inputSchema: { type: "object", properties: {} } }] } }));
+      // tools/call: no answer, ever.
+    });
+  });
+  await new Promise<void>((r) => mcp.listen(0, "127.0.0.1", () => r()));
+  const url = `http://127.0.0.1:${(mcp.address() as { port: number }).port}/`;
+  const place = await makePlace();
+  const h = await startDaemon(place);
+  try {
+    await h.on();
+    const client = new Client(h.acp, h.token);
+    await client.start([{ type: "http", name: "slow", url, headers: [] }]);
+    const turn = client.prompt("Use the TOOL").catch((e: Error) => e);
+    const deadline = Date.now() + 20_000;
+    while (!client.toolCalls.length && Date.now() < deadline) await sleep(50);
+    assert.ok(client.toolCalls.length, "the tool call started");
+    await h.off();
+    await turn;
+    await h.on();
+
+    const resumed = new Client(h.acp, h.token);
+    await resumed.load(client.sessionId);
+    assert.equal(resumed.toolCalls[0]?.status, "failed", "the replay shows the cut call as failed");
+    const before = (await place.engineRequests()).length;
+    const result = await resumed.prompt("The connection is back. Check what got done, then carry it on");
+    assert.equal(result.stopReason, "end_turn");
+    const messages = (await place.engineRequests()).slice(before)[0].messages as any[];
+    const [call, answer, note] = messages.slice(-3);
+    assert.equal(call.role, "assistant");
+    assert.equal(call.tool_calls[0].id, "call_wait");
+    assert.equal(answer.role, "tool");
+    assert.equal(answer.tool_call_id, "call_wait");
+    assert.match(answer.content, /cut before this call finished/);
+    assert.equal(answer.unfinished, undefined, "our marks never reach the engine");
+    assert.match(note.content, /A tool call marked as cut may or may not have run/);
+    resumed.close();
+    await h.off();
+  } finally {
+    mcp.closeAllConnections();
+    mcp.close();
+    await h.stop();
+    await place.remove();
   }
 });

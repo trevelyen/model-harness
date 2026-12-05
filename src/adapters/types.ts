@@ -52,6 +52,11 @@ export interface ToolEvent {
   id: string;
   name: string;
   args?: Record<string, unknown>;
+  /**
+   * The tool call's arguments as the model streams them, appended per event.
+   * Raw fragments of the serialized argument string; empty once `args` arrives.
+   */
+  argsText?: string;
   /** The tool's output, once it has finished. */
   result?: string;
   /** Structured progress while running, and the structured result when done. */

@@ -435,6 +435,12 @@ export function HarnessPanel({ open, onClose }: { open: boolean; onClose: () => 
         )}
 
         <SystemPrompt value={current.systemPrompt} onChange={(text) => update(current.id, { systemPrompt: text })} />
+        <Toggle
+          label="Visual replies"
+          hint="Tells the model it can draw diagrams, guides and comparisons right in the chat as HTML."
+          on={current.visualReplies !== false}
+          onChange={(visualReplies) => update(current.id, { visualReplies })}
+        />
 
         <ContextSlider />
         <TokenSlider

@@ -28,6 +28,8 @@ export const piHarness: HarnessAdapter = {
         cwd: definition.options.cwd ?? "",
         command: definition.options.command,
         systemPrompt: definition.systemPrompt,
+        // pi gets the note through its capabilities extension, so its own prompt stays when ours is empty.
+        visualReplies: definition.visualReplies !== false,
         thinking: thinking === undefined ? undefined : thinking ? (effort ?? "high") : "off",
         params,
         tools: enabledTools(definition.tools),

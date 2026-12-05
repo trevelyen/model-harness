@@ -846,9 +846,11 @@ export async function handle(req: IncomingMessage, res: ServerResponse, next: ()
       case "/api/proxy":
         return await proxy(req, res, url);
       case "/api/local/models": {
-        const dir = resolve(expandHome(url.searchParams.get("dir") || "./models"));
-        const models = await listGguf(dir);
-        return sendJson(res, 200, { dir, models });
+        // Several folders can be given, separated by commas.
+        const dirs = (url.searchParams.get("dir") || "./models").split(",").map((d) => d.trim()).filter(Boolean).map((d) => resolve(expandHome(d)));
+        const models = (await Promise.all(dirs.map((d) => listGguf(d)))).flat();
+        models.sort((a, b) => (b.total ?? b.size) - (a.total ?? a.size) || a.name.localeCompare(b.name));
+        return sendJson(res, 200, { dir: dirs.join(","), models });
       }
       case "/api/local/ensure": {
         const options = await readJson<EnsureRequest>(req, {});

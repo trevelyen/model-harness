@@ -34,6 +34,8 @@ export interface PiRunRequest {
   cwd: string;
   command?: string;
   systemPrompt?: string;
+  /** Tell the model the HTML it writes renders in the chat. */
+  visualReplies?: boolean;
   /** "off" or an effort level. Left out when the model cannot think. */
   thinking?: string;
   params: { temperature?: number; topP?: number; topK?: number; minP?: number; maxTokens?: number };
@@ -59,6 +61,8 @@ const APP_TOOLS = new Set(["read_status", "restart_daemon", "restart_app", "staf
 const HARNESS_CHANGES = fileURLToPath(new URL("../pi-extensions/harness-changes.ts", import.meta.url));
 // Tells the model to restart once it has finished, when it is editing this app with hot reload off.
 const HARNESS_SELF = fileURLToPath(new URL("../pi-extensions/harness-self.ts", import.meta.url));
+// Tells the model what this chat's UI renders, so it doesn't answer "no" to a feature it has.
+const HARNESS_CAPABILITIES = fileURLToPath(new URL("../pi-extensions/harness-capabilities.ts", import.meta.url));
 const APP_ROOT = fileURLToPath(new URL("..", import.meta.url));
 // The hooks, and the step limit, which this extension runs.
 const HARNESS_HOOKS = fileURLToPath(new URL("../pi-extensions/harness-hooks.ts", import.meta.url));
@@ -224,6 +228,7 @@ export async function runPi(run: PiRunRequest, endpoint: PiEndpoint, res: Server
   if (run.thinking) args.push("--thinking", run.thinking);
   if (run.systemPrompt?.trim()) args.push("--system-prompt", run.systemPrompt);
   args.push("-e", HARNESS_CHANGES);
+  args.push("-e", HARNESS_CAPABILITIES);
   const appTools = (run.tools ?? []).filter((t) => APP_TOOLS.has(t));
   if (appTools.length) args.push("-e", HARNESS_TOOLS);
   const hooks = run.hooks ?? [];
@@ -248,6 +253,7 @@ export async function runPi(run: PiRunRequest, endpoint: PiEndpoint, res: Server
       MODEL_HARNESS_TOOLS: appTools.join(","),
       MODEL_HARNESS_HOOKS: hooks.join(","),
       MODEL_HARNESS_MAX_STEPS: String(maxSteps),
+      MODEL_HARNESS_VISUAL_REPLIES: run.visualReplies === false ? "0" : "1",
     },
   });
   running.set(child, { conversationId: run.conversationId, startedAt: Date.now() });
@@ -302,6 +308,8 @@ export async function runPi(run: PiRunRequest, endpoint: PiEndpoint, res: Server
   });
 
   let turns = 0;
+  // The tool call whose arguments are streaming: pi names it at toolcall_start, and the deltas only carry its contentIndex.
+  let currentTool: { id: string; name: string } | null = null;
   function handle(record: Record<string, any>) {
     switch (record.type) {
       case "response":
@@ -314,6 +322,11 @@ export async function runPi(run: PiRunRequest, endpoint: PiEndpoint, res: Server
         const event = record.assistantMessageEvent;
         if (event.type === "text_delta") send({ type: "text", text: event.delta });
         else if (event.type === "thinking_delta") send({ type: "reasoning", text: event.delta });
+        // The model's tool-call arguments, streamed as it writes them, for live code previews.
+        // pi's deltas carry no id, only the block's contentIndex, so track the current call here.
+        if (event.type === "toolcall_start") currentTool = { id: event.id, name: event.toolName };
+        else if (event.type === "toolcall_delta" && currentTool) send({ type: "tool", id: currentTool.id, name: currentTool.name, argsText: event.delta });
+        else if (event.type === "toolcall_end") currentTool = null;
         const usage = record.usage;
         if (usage?.totalTokens) {
           send({ type: "usage", inputTokens: usage.input + usage.cacheRead + usage.cacheWrite, outputTokens: usage.output, cachedTokens: usage.cacheRead || undefined });
@@ -326,7 +339,8 @@ export async function runPi(run: PiRunRequest, endpoint: PiEndpoint, res: Server
         }
         break;
       case "tool_execution_start":
-        send({ type: "tool", id: record.toolCallId, name: record.toolName, args: record.args });
+        // The complete args replace the streamed fragments; the view falls back to argsText while they are still arriving.
+        send({ type: "tool", id: record.toolCallId, name: record.toolName, args: record.args, argsText: "" });
         break;
       case "tool_execution_update":
         // Live progress from a tool that reports it, such as subagent's per-child status.

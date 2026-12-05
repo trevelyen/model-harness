@@ -18,6 +18,8 @@ export interface HarnessDefinition {
   /** Which hooks pi runs, by id. A hook left out gets its default (src/harnesses/hooks.ts). */
   hooks?: Record<string, boolean>;
   systemPrompt: string;
+  /** Tell the model the HTML it writes renders in the chat. Unset is on. */
+  visualReplies?: boolean;
   params: GenerationParams;
   /** Free-form settings owned by the harness kind, such as a command line. */
   options: Record<string, string>;

@@ -148,6 +148,7 @@ async function respond(conversationId: string) {
   const definition = {
     ...harnessDefinition,
     systemPrompt: on ? harnessDefinition.systemPrompt : "",
+    visualReplies: on ? harnessDefinition.visualReplies : false,
     params: { ...(on ? harnessDefinition.params : {}), ...(supported ? { thinking: choice.thinking, effort: choice.effort } : {}) },
   };
   const harness = on ? getHarnessAdapter(definition.kind) : directHarness;
@@ -209,7 +210,13 @@ async function respond(conversationId: string) {
         const { type: _, ...tool } = event;
         hasTools = true;
         const index = parts.findIndex((p) => p.type === "tool" && p.id === tool.id);
-        parts = index < 0 ? [...parts, { type: "tool", ...tool }] : parts.map((p, i) => (i === index ? { ...p, ...tool } : p));
+        if (index < 0) parts = [...parts, { type: "tool", ...tool }];
+        else {
+          // argsText arrives as fragments while the model writes the call; append, don't replace.
+          const prev = parts[index] as { type: "tool"; argsText?: string };
+          const argsText = tool.argsText !== undefined ? (prev.argsText ?? "") + tool.argsText : prev.argsText;
+          parts = parts.map((p, i) => (i === index ? { ...p, ...tool, argsText } : p));
+        }
         status = undefined;
       } else if (event.type === "staff") {
         // Runs alongside this reply, which is waiting on the staff agent's answer.

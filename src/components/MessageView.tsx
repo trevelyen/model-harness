@@ -2,6 +2,7 @@ import { memo, useState } from "react";
 import type { Message, MessagePart } from "../state/store";
 import { cutOffError } from "../state/chat";
 import { isSubagentDetails, subagentSummary } from "../subagent";
+import { LiveUI, streamingDesign } from "./LiveDesign";
 import { Markdown } from "./Markdown";
 import { SubagentCard } from "./SubagentCard";
 import { AlertIcon, BrainIcon, CheckIcon, ChevronRightIcon, CopyIcon, InfoIcon, RefreshIcon, ToolIcon, XIcon } from "./Icons";
@@ -73,19 +74,35 @@ function ToolCall({ tool }: { tool: Extract<MessagePart, { type: "tool" }> }) {
   if (tool.name === "subagent") return <SubagentCall tool={tool} />;
   const [open, setOpen] = useState(false);
   const state = toolState(tool);
+  // While the model writes a file, its code streams into the card as it is created.
+  const streaming = !tool.done && tool.argsText ? streamingDesign(tool.argsText) : null;
+  // HTML and SVG render live in a sandboxed frame while they are written, and stay once written.
+  const written = typeof tool.args?.content === "string" ? { path: String(tool.args.path ?? tool.args.file_path ?? ""), code: tool.args.content } : null;
+  const page = streaming ?? written;
+  // Only whole files: an edit's snippet on its own isn't the page.
+  const design = page && tool.name === "write" && /\.(html?|svg)$/i.test(page.path ?? "") ? page : null;
+  const expanded = open || !!streaming || !!design;
   return (
-    <div className={`tool-call ${state} ${open ? "is-open" : ""}`}>
-      <button className="tool-call-head" onClick={() => setOpen((o) => !o)} aria-expanded={open}>
+    <div className={`tool-call ${state} ${expanded ? "is-open" : ""}`}>
+      <button className="tool-call-head" onClick={() => setOpen((o) => !o)} aria-expanded={expanded}>
         <ToolIcon size={14} />
         <span className="tool-call-name">{tool.name}</span>
-        <span className={`tool-call-summary ${tool.done ? "" : "shimmer"}`}>{toolSummary(tool.args)}</span>
+        <span className={`tool-call-summary ${tool.done ? "" : "shimmer"}`}>{streaming ? streaming.path ?? "" : toolSummary(tool.args)}</span>
         {tool.isError && <AlertIcon size={14} />}
         <ChevronRightIcon size={14} className="reasoning-chevron" />
       </button>
-      {open && (
+      {expanded && (
         <div className="tool-call-body">
-          {tool.args && Object.keys(tool.args).length > 0 && <pre>{JSON.stringify(tool.args, null, 2)}</pre>}
-          {tool.done ? <pre className="tool-call-result">{tool.result || "(no output)"}</pre> : <span className="shimmer">Running</span>}
+          {design ? (
+            <LiveUI code={design.code} done={!streaming} label={design.path} />
+          ) : streaming && (
+            <div className="tool-call-streaming">
+              <pre>{streaming.code}</pre>
+              <span className="shimmer">writing</span>
+            </div>
+          )}
+          {open && tool.args && Object.keys(tool.args).length > 0 && <pre>{JSON.stringify(tool.args, null, 2)}</pre>}
+          {(open || !design) && (tool.done ? <pre className="tool-call-result">{tool.result || "(no output)"}</pre> : <span className="shimmer">Running</span>)}
         </div>
       )}
     </div>

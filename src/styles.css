@@ -374,7 +374,8 @@ select:focus-visible { outline: none; border-color: var(--border-strong); }
 
 /* Markdown */
 
-.markdown { overflow-wrap: anywhere; }
+/* contain: layout keeps a reply's fixed-position elements inside the reply. */
+.markdown { overflow-wrap: anywhere; contain: layout; }
 .markdown > :first-child { margin-top: 0; }
 .markdown > :last-child { margin-bottom: 0; }
 .markdown p { margin: 0 0 14px; }
@@ -1180,6 +1181,21 @@ a.icon-button { color: var(--muted); }
   font-family: var(--mono); font-size: 12px; white-space: pre-wrap; word-break: break-word; max-height: 320px; overflow: auto;
 }
 .tool-call-result { color: var(--text-soft); }
+.tool-call-streaming { display: grid; gap: 4px; }
+.tool-call-streaming pre { max-height: 240px; }
+
+/* An .html or .svg file the model writes, rendered live in its tool card. */
+.live-ui { margin: 4px 0 16px; border: 1px solid var(--border); border-radius: 12px; overflow: hidden; background: var(--bg); transition: border-color 0.3s var(--ease); }
+.live-ui.is-live { border-color: var(--accent-soft); }
+.live-ui-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 6px 4px 12px; border-bottom: 1px solid var(--border); font-size: 12px; color: var(--muted); }
+.live-ui-bar > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.live-ui-actions { display: flex; align-items: center; gap: 2px; flex-shrink: 0; }
+.live-ui-actions .icon-button { width: 26px; height: 26px; }
+.live-ui-toggle { font: inherit; font-size: 12px; color: var(--muted); background: none; border: 0; border-radius: 7px; padding: 4px 8px; cursor: pointer; }
+.live-ui-toggle:hover, .live-ui-toggle.is-active { color: var(--text); background: var(--hover); }
+.live-ui-code { margin: 0; padding: 10px 12px; max-height: 280px; overflow: auto; font-family: var(--mono); font-size: 12px; white-space: pre-wrap; background: var(--code-bg); border-bottom: 1px solid var(--border); }
+.live-ui iframe { display: block; width: 100%; border: 0; background: var(--bg); }
+.tool-call-body .live-ui { margin: 0; }
 
 /* Subagent calls: the children of a delegated task, one card per mode. */
 

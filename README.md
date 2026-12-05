@@ -155,6 +155,15 @@ How it fits together (`server/pi.ts`):
 - Each chat is one pi session, kept in `data/pi/sessions/`. pi remembers the conversation itself, so only the newest message is sent. Messages sent with another harness earlier in the chat aren't part of pi's history.
 - The harness's system prompt replaces pi's own coding prompt. Leave it empty to keep pi's. Temperature, top-p, top-k and min-p go to OpenAI-compatible models, and Max tokens caps each reply. The Think toggle sets pi's thinking level.
 
+### Visual replies
+
+A model can put HTML elements straight into its reply, between its sentences: a diagram, a step-by-step guide, a comparison, a chart, a mockup of a button. They show up in the conversation as the model writes them, styled like the rest of the chat.
+
+- Each harness tells the model about it in its system prompt (`src/harnesses/ui.ts`, and `pi-extensions/harness-capabilities.ts` for pi). Turn **Visual replies** off in the harness panel to leave it out.
+- `src/lib/htmlBlocks.ts` cuts each run of HTML out of the reply before markdown sees it, so blank lines and indents inside it don't turn into code blocks.
+- The HTML is sanitized: scripts, frames and forms are removed. A `<style>` block only applies to its own reply. The model can use the app's colours (`var(--accent)`, `var(--text)` and so on), so it matches light and dark mode.
+- With pi, a `.html` or `.svg` file it writes renders in a sandboxed frame in its tool card while it's written, and stays there afterwards.
+
 ## Voice chats
 
 **Voice** in the sidebar starts a voice chat: you talk, it talks back, and you can cut in while it speaks. You can also type into the same box. The transcript is saved in the chat like any other. The cog in the message box picks the service and its settings, including the voice it speaks in.

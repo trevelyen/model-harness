@@ -34,7 +34,7 @@ export const freeTokenAdapter: ModelAdapter = {
   label: "FreeToken",
   description: "GGUF files and Hugging Face checkpoint folders, run with FreeToken. Best for MoE models too big for your VRAM.",
   fields: [
-    { key: "modelsDir", label: "Models folder", type: "folder", placeholder: "./models", help: "Searched three folders deep. Lists the GGUFs FreeToken can run, and folders with config.json and .safetensors files." },
+    { key: "modelsDir", label: "Models folder", type: "folder", placeholder: "./models", help: "Searched three folders deep; separate several with commas. Lists the GGUFs FreeToken can run, and folders with config.json and .safetensors files." },
     { key: "binary", label: "ft path", type: "file", placeholder: "~/freetoken/bin/ft", help: "The ft command from the venv FreeToken is installed in." },
     { key: "extraArgs", label: "Extra arguments", type: "text", placeholder: "--memory-ratio 0.85" },
   ],

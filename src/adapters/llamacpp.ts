@@ -64,7 +64,7 @@ export const llamaCppAdapter: ModelAdapter = {
   label: "Local GGUF",
   description: "GGUF files in a folder, run with llama.cpp's llama-server.",
   fields: [
-    { key: "modelsDir", label: "Models folder", type: "folder", placeholder: "./models", help: "Searched three folders deep for .gguf files. Relative paths start at the repo." },
+    { key: "modelsDir", label: "Models folder", type: "folder", placeholder: "./models", help: "Searched three folders deep for .gguf files. Separate several folders with commas. Relative paths start at the repo." },
     { key: "binary", label: "llama-server path", type: "file", placeholder: "llama-server" },
     { key: "gpuLayers", label: "GPU layers", type: "text", placeholder: "auto", help: "Leave empty to fit as many layers as your VRAM holds. Set a number to override." },
     { key: "extraArgs", label: "Extra arguments", type: "text", placeholder: "--flash-attn on" },

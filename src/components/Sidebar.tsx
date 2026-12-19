@@ -1,7 +1,6 @@
 import { setState, useStore, type Conversation } from "../state/store";
 import { newConversation } from "../state/chat";
 import { PlusIcon, SettingsIcon, TrashIcon } from "./Icons";
-import { Logo } from "./Logo";
 
 const DAY = 86_400_000;
 // Chats made after the page loaded open into the list; the ones it loaded with are just there.
@@ -62,7 +61,6 @@ export function Sidebar({ open, onSettings, onNavigate }: { open: boolean; onSet
     <aside className={`sidebar ${open ? "is-open" : ""}`}>
       <div className="sidebar-top">
         <div className="brand">
-          <Logo size={24} />
           <span>Model Harness</span>
         </div>
         <div className="new-buttons">

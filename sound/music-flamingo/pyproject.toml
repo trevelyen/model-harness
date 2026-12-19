@@ -1,0 +1,23 @@
+# The environment Music Flamingo runs in: NVIDIA's music-understanding model,
+# which listens to audio and answers in text. It loads through Transformers.
+# Weights go in `checkpoints/`, about 16.5 GB, from nvidia/music-flamingo-2601-hf.
+# They are under the NVIDIA OneWay Noncommercial License.
+[project]
+name = "model-harness-music-flamingo"
+version = "0.1.0"
+description = "NVIDIA Music Flamingo, as a worker process of model-harness sound chats"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "torch>=2.6",
+    "transformers>=5.0",
+    "accelerate>=1.0",
+    "huggingface-hub>=0.30",
+    "soundfile>=0.13",
+    "librosa>=0.10",
+]
+
+[tool.uv]
+package = false
+environments = [
+    "sys_platform == 'linux' and platform_machine == 'x86_64'",
+]

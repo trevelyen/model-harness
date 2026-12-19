@@ -77,12 +77,34 @@ function repairedHistory(history: ChatMessage[]): ChatMessage[] {
   return out;
 }
 
+// What the model is told when a reply in a session with tools made no tool call, and how many times in a row.
+const REMINDER = "No tool was called. Carry on, call `done` with your answer if you're finished, or call `ask_user` if you need something from the user.";
+const MAX_REMINDERS = 3;
+// What the client is shown when the model still made no call after the last reminder.
+const GAVE_UP = `The model stopped without finishing: it made no tool call after ${MAX_REMINDERS} reminders.`;
+
+/** The text a call to done or ask_user shows the user as the model's message, or undefined for any other call. */
+function finalAnswer(call: { function: { name: string; arguments: string } }): string | undefined {
+  const field = call.function.name === "done" ? "result" : call.function.name === "ask_user" ? "question" : undefined;
+  if (!field) return undefined;
+  try {
+    const value = asObject(JSON.parse(call.function.arguments || "{}"))[field];
+    return typeof value === "string" ? value : "";
+  } catch {
+    return "";
+  }
+}
+
+/** Text the agent adds to what the client was already shown this turn, set apart from it. */
+const joined = (spoke: boolean, more: string) => (spoke ? `\n\n${more}` : more);
+
 const UNFINISHED = "The turn was cut before this call finished, so it may or may not have run. Check before relying on it.";
 
 /**
  * A history a cut turn left behind, made whole: a reply cut before it said anything is dropped,
  * and every tool call with no result gets one saying it was cut, right after the results that
- * did come back, since the chat template wants every call answered. Safe to run on any history.
+ * did come back, since the chat template wants every call answered. A reminder the cut left with
+ * no reply after it is dropped too. Safe to run on any history.
  */
 function closeCut(history: ChatMessage[]): ChatMessage[] {
   const out: ChatMessage[] = [];
@@ -102,6 +124,7 @@ function closeCut(history: ChatMessage[]): ChatMessage[] {
     }
     for (const call of message.tool_calls) if (!answered.has(call.id)) out.push({ role: "tool", tool_call_id: call.id, content: `Error: ${UNFINISHED}`, unfinished: true });
   }
+  while (out[out.length - 1]?.reminder) out.pop();
   return out;
 }
 
@@ -113,7 +136,8 @@ function closeCut(history: ChatMessage[]): ChatMessage[] {
 function engineMessages(history: ChatMessage[]) {
   const out: Json[] = [];
   for (let i = 0; i < history.length; i++) {
-    const { cut, unfinished: _u, afterCut, ...message } = history[i];
+    const { cut, unfinished: _u, afterCut, reminder: _r, notice, ...message } = history[i];
+    if (notice) continue;
     if (cut) {
       // Its thinking goes in the note: the Qwen template drops reasoning from turns before the last user message.
       delete message.reasoning_content;
@@ -127,7 +151,7 @@ function engineMessages(history: ChatMessage[]) {
 
 function cutNote(history: ChatMessage[], userIndex: number) {
   let last: ChatMessage | undefined;
-  for (let j = userIndex - 1; j >= 0 && history[j].role !== "user"; j--) if (history[j].role === "assistant") {
+  for (let j = userIndex - 1; j >= 0 && history[j].role !== "user"; j--) if (history[j].role === "assistant" && !history[j].notice) {
     last = history[j];
     break;
   }
@@ -171,6 +195,10 @@ interface ChatMessage {
   unfinished?: boolean;
   /** Ours: the first user message after a cut turn, which the engine reads with a note in front. */
   afterCut?: boolean;
+  /** Ours: the REMINDER sent after a reply that made no tool call. The engine reads it; a replay leaves it out. */
+  reminder?: boolean;
+  /** Ours: the agent's own word to the client, such as GAVE_UP. Replayed to the client, never sent to the engine. */
+  notice?: boolean;
 }
 
 interface ToolCallRecord {
@@ -542,12 +570,26 @@ export class AcpConnection {
     this.sessions.set(session.id, session);
     owners.set(session.id, { session, connection: this });
     // Replay the conversation, as the spec asks, before answering.
+    let spoke = false;
     for (const message of session.history) {
-      if (message.role === "user" && message.content) this.update(session, { sessionUpdate: "user_message_chunk", content: text(message.content) });
+      if (message.role === "user" && message.content && !message.reminder) {
+        this.update(session, { sessionUpdate: "user_message_chunk", content: text(message.content) });
+        spoke = false;
+      }
       if (message.role === "assistant") {
         if (message.reasoning_content) this.update(session, { sessionUpdate: "agent_thought_chunk", content: text(message.reasoning_content) });
-        if (message.content) this.update(session, { sessionUpdate: "agent_message_chunk", content: text(message.content) });
+        if (message.content) {
+          this.update(session, { sessionUpdate: "agent_message_chunk", content: text(message.notice ? joined(spoke, message.content) : message.content) });
+          spoke = true;
+        }
         for (const call of message.tool_calls ?? []) {
+          // done and ask_user were shown as the model's message, not as tool calls.
+          const answer = finalAnswer(call);
+          if (answer !== undefined) {
+            if (answer) this.update(session, { sessionUpdate: "agent_message_chunk", content: text(joined(spoke, answer)) });
+            spoke ||= !!answer;
+            continue;
+          }
           const record = session.toolCalls[call.id];
           const result = session.history.find((m) => m.role === "tool" && m.tool_call_id === call.id);
           let rawInput: unknown = call.function.arguments;
@@ -672,7 +714,10 @@ export class AcpConnection {
 
   // ---- The prompt loop ----
 
-  /** The tools the model sees: ours, as far as the client supports them, then the MCP servers' as mcp__<server>__<tool>. */
+  /**
+   * The tools the model sees: ours, as far as the client supports them, then the MCP servers' as mcp__<server>__<tool>.
+   * When there is any, done and ask_user too, and every reply then has to end in a call.
+   */
   private toolDefinitions(session: Session) {
     const defs: Json[] = [];
     const fn = (name: string, description: string, properties: Json, required: string[]) =>
@@ -699,16 +744,25 @@ export class AcpConnection {
     for (const tool of session.tools) {
       defs.push({ type: "function", function: { name: `mcp__${tool.server.name}__${tool.name}`, description: tool.description ?? "", parameters: tool.inputSchema ?? { type: "object", properties: {} } } });
     }
+    if (defs.length) {
+      fn("done", "Ends your turn with your answer. Call it when the work is complete, or to answer a question.", {
+        result: { type: "string", description: "Your answer or summary for the user, shown to them as your message." },
+      }, ["result"]);
+      fn("ask_user", "Ends your turn by asking the user something you need before you can go on.", {
+        question: { type: "string", description: "The question, shown to the user as your message." },
+      }, ["question"]);
+    }
     return defs;
   }
 
-  private systemPrompt(session: Session) {
+  private systemPrompt(session: Session, endsInCall: boolean) {
     const lines = [
       `You are model-harness, a coding agent running on ${this.host.serverName()}, helping the user from their own machine through tools.`,
       session.cwd ? `The working folder is ${session.cwd}, on the user's machine. Relative paths are resolved there.` : "",
       "Every file read, file write and command happens on the user's machine through the tools. You have no other access to it.",
       session.mode === "ask" ? "The user is asked before each file write and each command." : "File writes and commands run without asking.",
       "Be concise. Use tools rather than guessing. When a tool fails, say so and adapt.",
+      endsInCall ? "Every reply must call a tool. Keep working through tools until the task is complete. Then call done with your answer in result, which the user sees as your message, so don't write it out a second time. A plain question is answered the same way, through done. If you need something from the user to go on, call ask_user with the question. Don't stop to say what you'll do next; do it." : "",
     ];
     return lines.filter(Boolean).join("\n") + (session.systemPrompt ? `\n\n${session.systemPrompt}` : "");
   }
@@ -756,6 +810,11 @@ export class AcpConnection {
       const info = await localModelInfo(model.path).catch(() => undefined);
       const reasoning = this.host.reasoningFields(info?.reasoning, session.effort);
       const tools = info?.tools === false ? [] : this.toolDefinitions(session);
+      // A session with tools ends a turn with done or ask_user. A reply with no call is reminded, MAX_REMINDERS times in a row at most.
+      const endsInCall = tools.some((t) => asObject(t.function).name === "done");
+      let reminders = 0;
+      // Whether the client has been shown any of the model's text this turn.
+      let spoke = false;
       for (;;) {
         if (controller.signal.aborted) break;
         const turn = await this.modelTurn(session, engine, tools, reasoning, controller.signal);
@@ -765,15 +824,40 @@ export class AcpConnection {
           stopReason = "max_tokens";
           break;
         }
-        if (!turn.message.tool_calls?.length) break;
-        for (const call of turn.message.tool_calls) {
+        spoke ||= !!turn.message.content;
+        const calls = turn.message.tool_calls ?? [];
+        if (!calls.length) {
+          // Small models often say what they'll do next and stop there.
+          if (!endsInCall) break;
+          if (reminders >= MAX_REMINDERS) {
+            stopReason = "max_turn_requests";
+            session.history.push({ role: "assistant", content: GAVE_UP, notice: true });
+            this.update(session, { sessionUpdate: "agent_message_chunk", content: text(joined(spoke, GAVE_UP)) });
+            break;
+          }
+          reminders++;
+          session.history.push({ role: "user", content: REMINDER, reminder: true });
+          await save(session);
+          continue;
+        }
+        reminders = 0;
+        let finished = false;
+        for (const call of calls) {
           if (controller.signal.aborted) break;
-          const result = await this.runTool(session, call);
+          const answer = finalAnswer(call);
+          let result: string;
+          if (answer !== undefined) {
+            if (answer) this.update(session, { sessionUpdate: "agent_message_chunk", content: text(joined(spoke, answer)) });
+            spoke ||= !!answer;
+            result = call.function.name === "done" ? "Done." : "The question was shown to the user. Their answer comes as the next message.";
+            finished = true;
+          } else result = await this.runTool(session, call);
           // A call the cut ended is left unanswered here, and closeCut records it as cut.
           if (controller.signal.aborted) break;
           session.history.push({ role: "tool", tool_call_id: call.id, content: result });
           await save(session);
         }
+        if (finished) break;
       }
     } catch (error) {
       // A turn the engine could not run (context exceeded, engine gone) is the prompt's error, not a
@@ -802,7 +886,7 @@ export class AcpConnection {
   private async modelTurn(session: Session, engine: LocalServer, tools: Json[], reasoning: Json, signal: AbortSignal) {
     const body: Json = {
       model: engine.model.split(/[\\/]/).pop()?.replace(/\.gguf$/i, ""),
-      messages: [{ role: "system", content: this.systemPrompt(session) }, ...engineMessages(session.history)],
+      messages: [{ role: "system", content: this.systemPrompt(session, tools.some((t) => asObject(t.function).name === "done")) }, ...engineMessages(session.history)],
       stream: true,
       stream_options: { include_usage: true },
       ...reasoning,

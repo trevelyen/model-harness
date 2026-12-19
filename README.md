@@ -188,13 +188,14 @@ How it fits together:
 | Model | Makes | Licence |
 | ----- | ----- | ------- |
 | ACE-Step 1.5 | Songs and instrumentals, up to 10 minutes. The default for songs. | MIT |
+| [ACE Music](https://acemusic.ai) V1 Flash | Songs and instrumentals, up to 10 minutes, picked in the cog's settings. Sings in 30 languages. When it's picked it makes instrumentals too. Linux only. | ACE Music v1 Flash Community Licence: free for commercial use until revenue passes US$500k a year, but not for a service whose main purpose is making music |
 | YuE2-3B | Songs, picked in the cog's settings. Slower, and it decides the length from the lyrics. | CC BY-NC 4.0, non-commercial |
 | Stable Audio Open 1.0 | Effects and loops, up to 47 seconds | Stability AI Community Licence, free under US$1M revenue a year |
 
 How it fits together:
 
 - Each model is a Python worker in `sound/<model>/`, in an environment of its own that [uv](https://docs.astral.sh/uv/) builds the first time it's used. The daemon (`server/sound.ts`) starts one when a request needs it and runs one at a time, so picking a different model stops the last. Settings → Services shows it and can stop it.
-- The first request to each model downloads its weights: ACE-Step's to `sound/ace-step/checkpoints/` (about 10 GB), the others' to the Hugging Face cache. Stable Audio Open comes from an ungated copy of Stability's repo, so no Hugging Face login is needed.
+- The first request to each model downloads its weights: ACE-Step's to `sound/ace-step/checkpoints/` (about 10 GB), ACE Music Flash's to `sound/ace-music-flash/checkpoints/` (about 8 GB), the others' to the Hugging Face cache. Stable Audio Open comes from an ungated copy of Stability's repo, so no Hugging Face login is needed.
 - Tracks are saved in `data/sound/<chat id>/` and deleted with their chat.
 
 ## Storage

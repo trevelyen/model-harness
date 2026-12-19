@@ -31,6 +31,7 @@ export interface SoundModel {
 
 export const SOUND_MODELS: SoundModel[] = [
   { id: "ace-step", name: "ACE-Step 1.5", detail: "Songs and instrumentals, up to 10 min", modes: ["song", "instrumental"], longest: 600 },
+  { id: "ace-music-flash", name: "ACE Music Flash", detail: "Songs and instrumentals, up to 10 min", modes: ["song", "instrumental"], longest: 600 },
   { id: "yue", name: "YuE2", detail: "Songs from lyrics, slower, non-commercial", modes: ["song"], longest: 0 },
   { id: "effects", name: "Stable Audio Open", detail: "Effects and loops, up to 47 s", modes: ["effect"], longest: 47 },
 ];

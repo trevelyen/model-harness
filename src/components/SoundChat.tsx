@@ -211,14 +211,17 @@ function SoundSettings() {
         <span>Songs are made by</span>
       </div>
       <div className="voice-services" role="radiogroup" aria-label="Song model">
-        {(["ace-step", "yue"] as const).map((id) => (
+        {(["ace-step", "ace-music-flash", "yue"] as const).map((id) => (
           <button key={id} type="button" role="radio" aria-checked={sound.songModel === id} className={sound.songModel === id ? "is-active" : ""} onClick={() => updateSound({ songModel: id })}>
             <strong>{SOUND_MODELS[id].name}</strong>
             <small>{SOUND_MODELS[id].detail}</small>
           </button>
         ))}
       </div>
-      <p className="composer-sheet-note">Instrumentals are made by ACE-Step 1.5, and effects by Stable Audio Open.</p>
+      <p className="composer-sheet-note">
+        Instrumentals are made by {sound.songModel === "ace-music-flash" ? "ACE Music Flash" : "ACE-Step 1.5"}, and effects by Stable Audio Open.
+        ACE Music Flash is from <a href="https://acemusic.ai" target="_blank" rel="noreferrer">ACE Music</a>.
+      </p>
       <div className="voice-field">
         <span>Takes each time</span>
         <Segmented label="Takes each time" value={String(sound.takes)} onChange={(v) => updateSound({ takes: Number(v) })} options={["1", "2", "3", "4"].map((v) => ({ value: v, label: v }))} />

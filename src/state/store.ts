@@ -167,8 +167,8 @@ export interface SoundSettings {
   mode: SoundMode;
   /** Seconds for each mode, as last picked. 0 lets the model choose. */
   seconds: Record<SoundMode, number>;
-  /** Which model makes songs. Instrumentals are ACE-Step's, effects Stable Audio Open's. */
-  songModel: "ace-step" | "yue";
+  /** Which model makes songs. Instrumentals are Flash's when it's picked and ACE-Step's otherwise, effects Stable Audio Open's. */
+  songModel: "ace-step" | "ace-music-flash" | "yue";
   takes: number;
   /** Diffusion steps. Absent, the model's default. */
   steps?: number;

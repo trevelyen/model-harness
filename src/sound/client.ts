@@ -12,6 +12,7 @@ type SoundEvent =
 
 export const SOUND_MODELS = {
   "ace-step": { name: "ACE-Step 1.5", detail: "Fast, about 14 GB of GPU memory, MIT licence", longest: 600 },
+  "ace-music-flash": { name: "ACE Music Flash", detail: "Newest, sings in 30 languages, free under US$500k revenue a year", longest: 600 },
   // YuE2 decides a song's length from its lyrics, so 0, letting it choose, is all it takes.
   yue: { name: "YuE2", detail: "Stronger vocals, about 6 GB, picks its own length, non-commercial", longest: 0 },
   effects: { name: "Stable Audio Open", detail: "Effects and loops, up to 47 s", longest: 47 },
@@ -19,9 +20,11 @@ export const SOUND_MODELS = {
 
 export type SoundModelId = keyof typeof SOUND_MODELS;
 
-/** The model a mode uses: songs the one picked in settings, the rest their own. */
+/** The model a mode uses: songs the one picked in settings, instrumentals Flash's when it's picked and ACE-Step's otherwise, effects their own. */
 export function modelFor(mode: SoundMode, settings: SoundSettings): SoundModelId {
-  return mode === "song" ? settings.songModel : mode === "instrumental" ? "ace-step" : "effects";
+  if (mode === "song") return settings.songModel;
+  if (mode === "instrumental") return settings.songModel === "ace-music-flash" ? "ace-music-flash" : "ace-step";
+  return "effects";
 }
 
 /** Where a saved track is served from. */

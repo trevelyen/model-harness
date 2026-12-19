@@ -1,0 +1,23 @@
+# The environment ACE Music V1 Flash runs in, pinned to a commit of its GitHub
+# main branch. Its language model runs in vLLM and its DiT and decoder in
+# PyTorch, all in this one environment. `worker.py` runs here as a process of
+# its own; uv builds this the first time a sound chat uses it.
+[project]
+name = "model-harness-ace-music-flash"
+version = "0.1.0"
+description = "ACE Music V1 Flash, as a worker process of model-harness sound chats"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "acemusic[pytorch,vllm] @ git+https://github.com/ACE-Music/ACE-Music-V1-Flash@f2a5da7254dd8721c67af88935448150e75cb853",
+    "huggingface-hub>=0.30",
+    "soundfile>=0.13",
+]
+
+[tool.uv]
+package = false
+# Linux PCs with NVIDIA cards only. On Windows its vLLM is a community build for
+# Python 3.13 that its own pyproject finds by URL, which uv doesn't follow from a
+# git dependency.
+environments = [
+    "sys_platform == 'linux' and platform_machine == 'x86_64'",
+]

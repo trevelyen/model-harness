@@ -92,7 +92,7 @@ export function ServicesView() {
 
   const refresh = async () => {
     try {
-      const res = await fetch("/api/status?detail");
+      const res = await fetch("api/status?detail");
       if (!res.ok) throw new Error(await errorText(res));
       setStatus(await res.json());
       setError("");
@@ -108,7 +108,7 @@ export function ServicesView() {
   }, []);
 
   const stopLlama = async () => {
-    await fetch("/api/local/stop", { method: "POST" });
+    await fetch("api/local/stop", { method: "POST" });
     await refresh();
   };
   const stopVoice = async () => {
@@ -122,7 +122,7 @@ export function ServicesView() {
   };
 
   const stopComfy = async () => {
-    await fetch("/api/comfy/stop", { method: "POST" });
+    await fetch("api/comfy/stop", { method: "POST" });
     await refresh();
   };
 

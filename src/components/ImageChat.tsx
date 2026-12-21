@@ -34,7 +34,7 @@ function ImageSettings({ open }: { open: boolean }) {
   const load = async () => {
     setList({ state: "loading" });
     try {
-      const res = await fetch("/api/image/workflows");
+      const res = await fetch("api/image/workflows");
       if (!res.ok) throw new Error(await errorText(res));
       const { workflows, other }: { workflows: Workflow[]; other: File[] } = await res.json();
       setList({ state: "ok", workflows, other });

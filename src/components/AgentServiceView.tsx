@@ -68,7 +68,7 @@ function useAgentStatus() {
 
   const refresh = async () => {
     try {
-      const res = await fetch("/api/agent/status");
+      const res = await fetch("api/agent/status");
       if (!res.ok) throw new Error(await errorText(res));
       setStatus(await res.json());
       setError("");
@@ -165,7 +165,7 @@ function ServiceSwitch({ status, error, refresh }: { status: AgentStatus | null;
     setPending(on);
     setFailed("");
     try {
-      const res = await fetch(`/api/agent/${on ? "on" : "off"}`, { method: "POST" });
+      const res = await fetch(`api/agent/${on ? "on" : "off"}`, { method: "POST" });
       if (!res.ok) throw new Error(await errorText(res));
       await refresh();
     } catch (e) {
@@ -424,7 +424,7 @@ function PairedClients({ status, refresh }: { status: AgentStatus | null; refres
     setBusy(true);
     setError("");
     try {
-      const res = await call("/api/agent/pair-code", "POST");
+      const res = await call("api/agent/pair-code", "POST");
       setPairing(await res.json());
       await refresh();
     } catch (e) {
@@ -438,7 +438,7 @@ function PairedClients({ status, refresh }: { status: AgentStatus | null; refres
     setPairing(null);
     setError("");
     try {
-      await call("/api/agent/pair-code", "DELETE");
+      await call("api/agent/pair-code", "DELETE");
       await refresh();
     } catch (e) {
       setError((e as Error).message);
@@ -448,7 +448,7 @@ function PairedClients({ status, refresh }: { status: AgentStatus | null; refres
   const revoke = async (id: string) => {
     setError("");
     try {
-      await call(`/api/agent/clients/${encodeURIComponent(id)}`, "DELETE");
+      await call(`api/agent/clients/${encodeURIComponent(id)}`, "DELETE");
       await refresh();
     } catch (e) {
       setError((e as Error).message);

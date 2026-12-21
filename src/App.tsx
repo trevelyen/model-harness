@@ -112,7 +112,7 @@ export function App() {
   // Tells the daemon a page is open, for Settings → Stop models when the page closes.
   // EventSource reconnects by itself after a daemon restart.
   useEffect(() => {
-    const presence = new EventSource("/api/presence");
+    const presence = new EventSource("api/presence");
     return () => presence.close();
   }, []);
 

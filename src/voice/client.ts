@@ -31,7 +31,7 @@ export interface VoiceClip {
 }
 
 async function api<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(`/api/voice/${path}`, init);
+  const res = await fetch(`api/voice/${path}`, init);
   if (!res.ok) throw new Error(await errorText(res));
   return (res.status === 204 ? null : await res.json()) as T;
 }
@@ -40,23 +40,23 @@ export const listServices = () => api<VoiceService[]>("services");
 export const listVoices = () => api<VoiceClip[]>("voices");
 export const addVoice = (name: string, audio: Blob) => api<VoiceClip>(`voices?name=${encodeURIComponent(name)}`, { method: "POST", body: audio });
 export const removeVoice = (id: string) => api<null>(`voices/${id}`, { method: "DELETE" });
-export const voiceAudioUrl = (id: string) => `/api/voice/voices/${id}/audio`;
+export const voiceAudioUrl = (id: string) => `api/voice/voices/${id}/audio`;
 
 /** Whether the voice server is running, without starting it. */
 export async function voiceServerRunning() {
-  const res = await fetch("/api/voice/status");
+  const res = await fetch("api/voice/status");
   return res.ok && (await res.json()).state === "running";
 }
 
 /** Stops the voice server, which frees its models' GPU memory. It starts again with the next voice chat. */
 export async function stopVoiceServer() {
-  const res = await fetch("/api/voice/stop", { method: "POST" });
+  const res = await fetch("api/voice/stop", { method: "POST" });
   if (!res.ok) throw new Error(await errorText(res));
 }
 
 /** Cascade's language model: where the app's picked model answers, its name there, and its key. */
 export async function voiceLlm(provider: { adapter: string; settings: Record<string, string> }, model: string) {
-  const res = await fetch("/api/voice/llm", {
+  const res = await fetch("api/voice/llm", {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ provider, model }),
@@ -70,7 +70,7 @@ const CLIP_RATE = 24000;
 
 /** A capture node on `context`, for a source to feed. A node that leads nowhere isn't always run, so it is tied to the output through silence. */
 async function capture(context: AudioContext, onBlock: (block: Float32Array) => void) {
-  await context.audioWorklet.addModule("/voice/capture.js");
+  await context.audioWorklet.addModule("voice/capture.js");
   const node = new AudioWorkletNode(context, "capture", { numberOfInputs: 1, numberOfOutputs: 1 });
   node.port.onmessage = (event) => onBlock(event.data);
   const mute = new GainNode(context, { gain: 0 });
@@ -154,7 +154,7 @@ export class VoiceSession {
         if (this.closed) return close(this.context, stream); // stopped while the browser was asking
         this.stream = stream;
       }
-      await this.context.audioWorklet.addModule("/voice/playback.js");
+      await this.context.audioWorklet.addModule("voice/playback.js");
       if (this.closed) return;
       this.playback = new AudioWorkletNode(this.context, "playback", {
         numberOfInputs: 0,
@@ -164,7 +164,7 @@ export class VoiceSession {
       this.modelLevel = new AnalyserNode(this.context, { fftSize: 1024 });
       this.playback.connect(this.modelLevel).connect(this.context.destination);
 
-      const ws = (this.ws = new WebSocket(new URL("/api/voice/session", location.href).href.replace(/^http/, "ws")));
+      const ws = (this.ws = new WebSocket(new URL("api/voice/session", location.href).href.replace(/^http/, "ws")));
       ws.binaryType = "arraybuffer";
       ws.onopen = () => ws.send(JSON.stringify({ type: "start", service: this.service.id, settings: this.settings }));
       ws.onmessage = (event) => {

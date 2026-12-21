@@ -12,7 +12,7 @@ type TerminalEvent = { type: "reset" | "data"; data: string };
 const COLUMNS = 300;
 
 const post = (path: string, body: object) =>
-  fetch(`/api/comfy/terminal/${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }).catch(() => {});
+  fetch(`api/comfy/terminal/${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }).catch(() => {});
 
 export function ComfyTerminal() {
   const box = useRef<HTMLDivElement>(null);
@@ -77,7 +77,7 @@ export function ComfyTerminal() {
     });
     observer.observe(box.current);
 
-    const source = new EventSource("/api/comfy/terminal");
+    const source = new EventSource("api/comfy/terminal");
     source.onmessage = (e) => {
       const event: TerminalEvent = JSON.parse(e.data);
       if (event.type === "reset") term.reset();

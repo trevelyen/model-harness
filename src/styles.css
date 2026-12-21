@@ -634,6 +634,19 @@ select:focus-visible { outline: none; border-color: var(--border-strong); }
 .sound-error p { flex: 1; margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 a.icon-button { color: var(--muted); }
 .composer .sound-lyrics-input { border-top: 1px solid var(--border); padding-left: 8px; font-size: 13.5px; color: var(--text-soft); }
+.composer.is-dropping { border-color: var(--accent); }
+.sound-drop {
+  position: absolute; inset: 0; z-index: 1; display: grid; place-items: center;
+  border-radius: inherit; background: var(--elev); color: var(--accent); font-size: 14px; pointer-events: none;
+}
+.sound-cover { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin-bottom: 4px; padding: 4px 4px 4px 10px; border-radius: 12px; background: var(--hover); color: var(--text-soft); font-size: 13px; }
+.sound-cover > svg { flex-shrink: 0; color: var(--accent); }
+.sound-cover-name { flex: 1; min-width: 80px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sound-cover label { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); }
+.sound-cover input { width: 90px; }
+.sound-cover em { width: 34px; font-style: normal; font-variant-numeric: tabular-nums; }
+.sound-cover small { flex-basis: 100%; padding-bottom: 4px; color: var(--muted); }
+.sound-cover-error { margin: 0 0 4px; padding: 0 8px; color: var(--danger); font-size: 13px; }
 .sound-length {
   height: 32px; padding: 0 8px; border-radius: 999px;
   border: 1px solid var(--border); background: var(--elev); color: var(--text-soft);

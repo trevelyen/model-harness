@@ -9,7 +9,8 @@ Requests arrive on stdin, one JSON object per line:
     {"op": "make", "id": 3, "mode": "song" | "instrumental" | "effect",
      "prompt": "...", "lyrics": "...", "seconds": 120 (0 lets the model choose),
      "takes": 2, "steps": 8 or null, "seed": 1234 or null, "format": "wav" | "flac",
-     "folder": "/abs/data/sound/<chat>", "name": "lx3k2-3"}
+     "folder": "/abs/data/sound/<chat>", "name": "lx3k2-3",
+     "cover": {"file": "/abs/song.wav", "strength": 0.8} or absent; only ACE-Step gets it}
 
 Answers leave on stdout, one JSON object per line:
 

@@ -1,4 +1,4 @@
-"""ACE-Step 1.5 as a process: song and instrumental requests in, audio files out.
+"""ACE-Step 1.5 as a process: song, instrumental and cover requests in, audio files out.
 
 Run by server/sound.ts inside this folder's environment. The protocol is in
 `../pipe.py`. Weights go in `checkpoints/` here, about 10 GB, downloaded the
@@ -36,6 +36,7 @@ def main() -> None:
         raise SystemExit(f"Could not download ACE-Step: {message}")
 
     pipe.status("Loading ACE-Step")
+    from acestep.constants import TASK_INSTRUCTIONS
     from acestep.handler import AceStepHandler
     from acestep.inference import GenerationConfig, GenerationParams, generate_music
     from acestep.llm_inference import LLMHandler
@@ -53,6 +54,15 @@ def main() -> None:
 
     def make(request: dict) -> list[dict]:
         song = request["mode"] == "song"
+        cover = request.get("cover")
+        # A cover follows the source's melody and structure, and is as long as it is.
+        # ACE-Step skips its language model for one.
+        source = dict(
+            task_type="cover",
+            instruction=TASK_INSTRUCTIONS["cover"],
+            src_audio=cover["file"],
+            audio_cover_strength=float(cover["strength"]),
+        ) if cover else {}
         params = GenerationParams(
             caption=request["prompt"][:512],
             lyrics=(request["lyrics"] or "")[:4096] if song else "[Instrumental]",
@@ -61,6 +71,7 @@ def main() -> None:
             inference_steps=int(request.get("steps") or 8),
             shift=3.0,  # what the turbo model was trained with; the default of 1 isn't
             seed=int(request["seed"]),
+            **source,
         )
         takes = int(request["takes"])
         config = GenerationConfig(

@@ -44,7 +44,7 @@ export const freeTokenAdapter: ModelAdapter = {
   listModels: (settings, signal) => listLocalModels(settings, signal, canRun),
   async *chat(settings, req) {
     yield { type: "status", text: "Loading model. The first start compiles FreeToken's kernels, which takes a few minutes." };
-    const res = await fetch("/api/local/ensure", {
+    const res = await fetch("api/local/ensure", {
       method: "POST",
       headers: { "content-type": "application/json" },
       signal: req.signal,

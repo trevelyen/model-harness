@@ -45,7 +45,7 @@ export function RestartNotice() {
     const tick = async () => {
       if (!document.hidden) {
         try {
-          const res = await fetch("/api/status");
+          const res = await fetch("api/status");
           if (res.ok) {
             const status = (await res.json()) as AppStatus;
             if (!stopped) {

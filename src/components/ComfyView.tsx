@@ -37,7 +37,7 @@ function LocalComfy() {
 
   const refresh = async () => {
     try {
-      const res = await fetch("/api/comfy/status");
+      const res = await fetch("api/comfy/status");
       if (res.ok) setStatus(await res.json());
     } catch {
       // The daemon is restarting; the next poll catches up.
@@ -53,7 +53,7 @@ function LocalComfy() {
   const run = async (action: Action) => {
     setBusy(action);
     setError("");
-    const path = action === "hard" ? "/api/comfy/restart?hard" : `/api/comfy/${action}`;
+    const path = action === "hard" ? "api/comfy/restart?hard" : `api/comfy/${action}`;
     try {
       const res = await fetch(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ folder }) });
       if (!res.ok) throw new Error(await errorText(res));
@@ -121,7 +121,7 @@ function LocalComfy() {
       {error && <p className="test-result is-error"><AlertIcon size={15} />{error}</p>}
       {otherFolder && <p className="service-note">Running from a different folder. Restart to use the one picked above.</p>}
       <ComfyTerminal />
-      {viewing && status.state === "running" && <ComfyFrame url="/api/comfy/ui/" onClose={() => setViewing(false)} />}
+      {viewing && status.state === "running" && <ComfyFrame url="api/comfy/ui/" onClose={() => setViewing(false)} />}
     </>
   );
 }
@@ -135,7 +135,7 @@ function RemoteComfy() {
   const test = async () => {
     setCheck({ state: "running" });
     try {
-      const res = await fetch(`/api/comfy/check?url=${encodeURIComponent(url)}`);
+      const res = await fetch(`api/comfy/check?url=${encodeURIComponent(url)}`);
       if (!res.ok) throw new Error(await errorText(res));
       const result: { ok: boolean; version?: string; device?: string; error?: string } = await res.json();
       setCheck(result.ok ? { state: "ok", version: result.version, device: result.device } : { state: "error", message: result.error ?? "No answer" });

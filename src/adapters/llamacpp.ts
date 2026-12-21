@@ -41,7 +41,7 @@ export function reasoningFields(support: ReasoningSupport | undefined, params: C
 
 /** The models in the settings' folder that `keep` accepts, for the model picker. */
 export async function listLocalModels(settings: Settings, signal: AbortSignal | undefined, keep: (facts?: ModelFacts) => boolean) {
-  const res = await fetch(`/api/local/models?dir=${encodeURIComponent(settings.modelsDir || "./models")}`, { signal });
+  const res = await fetch(`api/local/models?dir=${encodeURIComponent(settings.modelsDir || "./models")}`, { signal });
   if (!res.ok) throw new Error(await errorText(res));
   const json = await res.json();
   return json.models.filter((m: LocalModel) => keep(m.facts)).map((m: LocalModel): ModelInfo => ({
@@ -75,7 +75,7 @@ export const llamaCppAdapter: ModelAdapter = {
   listModels: (settings, signal) => listLocalModels(settings, signal, (facts) => facts?.format !== "safetensors"),
   async *chat(settings, req) {
     yield { type: "status", text: "Loading model" };
-    const res = await fetch("/api/local/ensure", {
+    const res = await fetch("api/local/ensure", {
       method: "POST",
       headers: { "content-type": "application/json" },
       signal: req.signal,

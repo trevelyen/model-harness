@@ -19,7 +19,7 @@ function useSystemStats() {
     const tick = async () => {
       if (!document.hidden) {
         try {
-          const res = await fetch("/api/system");
+          const res = await fetch("api/system");
           if (res.ok && !stopped) setStats(await res.json());
         } catch {
           // Dev server restarting; try again next tick.
@@ -113,11 +113,11 @@ export function SystemMeters() {
             value={gpu.memoryUsed / gpu.memoryTotal}
             title={`${gpu.name}: ${gb(gpu.memoryUsed)} of ${gb(gpu.memoryTotal)} GB used`}
           />
-          <FreeButton path="/api/local/stop" label="Unload model" onError={setError} />
+          <FreeButton path="api/local/stop" label="Unload model" onError={setError} />
         </>
       )}
       <Meter label="RAM" value={stats.ram.used / stats.ram.total} title={`${gb(stats.ram.used)} of ${gb(stats.ram.total)} GB used`} />
-      <FreeButton path="/api/system/free" label="Unload model and free up RAM" onError={setError} />
+      <FreeButton path="api/system/free" label="Unload model and free up RAM" onError={setError} />
       {error && (
         <div className="meter-error" role="alert">
           <AlertIcon size={15} />

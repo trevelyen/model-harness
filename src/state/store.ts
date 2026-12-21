@@ -48,6 +48,16 @@ export interface SoundTrack {
   seed: number;
 }
 
+/** The audio a cover is made from. */
+export interface SoundCover {
+  /** Its file name in data/sound/<chat id>/. */
+  file: string;
+  /** What to call it: the dropped file's name, or the take's. */
+  name: string;
+  /** How closely the cover follows it, from 0 to 1. */
+  strength: number;
+}
+
 export interface SoundTurn {
   mode: SoundMode;
   /** Seconds asked for; 0 let the model choose. */
@@ -55,6 +65,7 @@ export interface SoundTurn {
   /** The model's display name. */
   model: string;
   lyrics?: string;
+  cover?: SoundCover;
   /** A reply's tracks, and while it's being made, how many and how far along. */
   tracks?: SoundTrack[];
   takes?: number;
@@ -175,6 +186,8 @@ export interface SoundSettings {
   /** A fixed seed, or absent for a new one each time. */
   seed?: number;
   format: "wav" | "flac";
+  /** How closely covers follow their source, from 0 to 1. Absent, 1. */
+  coverStrength?: number;
 }
 
 export interface VoiceSettings {
@@ -311,21 +324,21 @@ async function flush() {
   saveSecrets(s.providers);
   try {
     // The backup copy keeps the keys, so it always goes up, not just on change.
-    await put("/api/data/state/backup", fullSettingsJson(s));
+    await put("api/data/state/backup", fullSettingsJson(s));
     const json = settingsJson(s);
     if (json !== savedSettingsJson) {
-      await put("/api/data/state", json);
+      await put("api/data/state", json);
       savedSettingsJson = json;
     }
     for (const c of s.conversations) {
       // A streaming reply changes many times a second; save it once it ends.
       if (savedChats.get(c.id) === c || c.messages.at(-1)?.streaming) continue;
-      await put(`/api/data/chats/${c.id}`, JSON.stringify(c));
+      await put(`api/data/chats/${c.id}`, JSON.stringify(c));
       savedChats.set(c.id, c);
     }
     for (const id of [...savedChats.keys()]) {
       if (s.conversations.some((c) => c.id === id)) continue;
-      const res = await fetch(`/api/data/chats/${id}`, { method: "DELETE" });
+      const res = await fetch(`api/data/chats/${id}`, { method: "DELETE" });
       if (res.ok) savedChats.delete(id);
     }
   } catch (error) {
@@ -354,7 +367,7 @@ window.addEventListener("pagehide", () => {
 export async function hydrate() {
   let disk: { state: Partial<State> | null; conversations: Conversation[] } | null = null;
   try {
-    const res = await fetch("/api/data");
+    const res = await fetch("api/data");
     if (res.ok) disk = await res.json();
   } catch {
     // Dev server unreachable; start from defaults.

@@ -18,7 +18,7 @@ export const piHarness: HarnessAdapter = {
   async *run({ conversationId, definition, adapter, settings, model, messages, signal }) {
     const message = messages.findLast((m) => m.role === "user")?.content ?? "";
     const { thinking, effort, ...params } = definition.params;
-    const res = await fetch("/api/pi/run", {
+    const res = await fetch("api/pi/run", {
       method: "POST",
       headers: { "content-type": "application/json" },
       signal,

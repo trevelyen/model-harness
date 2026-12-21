@@ -1,8 +1,12 @@
 // Every outbound model request goes through the dev server's proxy, so any
 // endpoint works regardless of its CORS settings.
+//
+// Paths to the app's own API have no leading slash ("api/status"), here and across
+// src/, so they follow the page wherever it is mounted: at / on its own port, or
+// under a path like /oma/model-harness/ behind petalcode.
 
 export function proxied(url: string) {
-  return `/api/proxy?url=${encodeURIComponent(url)}`;
+  return `api/proxy?url=${encodeURIComponent(url)}`;
 }
 
 export async function request(url: string, init: RequestInit = {}) {

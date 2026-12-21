@@ -80,7 +80,7 @@ function newStaffConversation(parent: Conversation, name: string) {
  */
 async function runStaff(parentId: string, { requestId, name, message }: { requestId: string; name: string; message: string }) {
   const answer = (body: { reply?: string; error?: string }) =>
-    fetch("/api/staffagent/reply", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ requestId, ...body }) }).catch(() => {});
+    fetch("api/staffagent/reply", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ requestId, ...body }) }).catch(() => {});
   const s = getState();
   const parent = s.conversations.find((c) => c.id === parentId);
   if (!parent) return answer({ error: "The parent chat is gone." });

@@ -16,7 +16,7 @@ import { ensureVoice, stopVoice, voiceStatus, voiceTarget } from "./voice.ts";
 import { checkRemoteComfy, comfyBase, comfyPort, comfyStatus, killComfy, resizeTerminal, restartComfy, startComfy, stopComfy, typeIntoComfy, watchTerminal } from "./comfy.ts";
 import { freePort, waitUntilAnswering } from "./net.ts";
 import { imageWorkflows } from "./image.ts";
-import { deleteChatSounds, handleMake, serveSound, SOUND_MODELS, soundStatus, stopSound } from "./sound.ts";
+import { deleteChatSounds, handleMake, handleUpload, serveSound, SOUND_MODELS, soundStatus, stopSound } from "./sound.ts";
 import { agentStatus, applyAgentSettings, cancelPairCode, newPairCode, revokeClient, setAgentOn, stopAgentService } from "./agent.ts";
 
 const DROP_REQUEST_HEADERS = new Set([
@@ -684,7 +684,7 @@ async function forwardComfy(req: IncomingMessage, res: ServerResponse, url: URL)
     upstream.headers.forEach((value, key) => {
       if (DROP_RESPONSE_HEADERS.has(key)) return;
       // A redirect to one of ComfyUI's own paths stays under the prefix.
-      res.setHeader(key, key === "location" && value.startsWith("/") ? `/api/comfy/ui${value}` : value);
+      res.setHeader(key, key === "location" && value.startsWith("/") ? `${COMFY_UI}${value}` : value);
     });
     if (!upstream.body) return res.end();
     await pipeline(Readable.fromWeb(upstream.body as never), res).catch(() => {});
@@ -694,6 +694,9 @@ async function forwardComfy(req: IncomingMessage, res: ServerResponse, url: URL)
   }
 }
 
+// Where the browser finds ComfyUI's page, under the path vite.config.ts serves the app at.
+const COMFY_UI = `/${process.env.MODEL_HARNESS_BASE_PATH ?? ""}/api/comfy/ui`.replace(/\/+/g, "/");
+
 // Settings → ComfyUI. Start and restart take the folder in the body, as the page has it.
 async function handleComfy(req: IncomingMessage, res: ServerResponse, url: URL) {
   const action = url.pathname.slice("/api/comfy/".length);
@@ -702,7 +705,7 @@ async function handleComfy(req: IncomingMessage, res: ServerResponse, url: URL) 
   if (action === "terminal") return comfyTerminal(res);
   // Its frontend takes its page's folder as the base for every request, so the page needs the trailing slash.
   if (action === "ui") {
-    res.writeHead(308, { location: `/api/comfy/ui/${url.search}` });
+    res.writeHead(308, { location: `${COMFY_UI}/${url.search}` });
     return res.end();
   }
   if (action.startsWith("ui/")) return await forwardComfy(req, res, url);
@@ -802,6 +805,10 @@ export async function handle(req: IncomingMessage, res: ServerResponse, next: ()
     if (url.pathname === "/api/sound/make") {
       if (wrongMethod(req, res, "POST")) return;
       return await handleMake(await readJson(req), res);
+    }
+    if (url.pathname === "/api/sound/upload") {
+      if (wrongMethod(req, res, "POST")) return;
+      return await handleUpload(req, res, url.searchParams.get("chat") ?? "");
     }
     if (url.pathname === "/api/sound/stop") {
       if (wrongMethod(req, res, "POST")) return;

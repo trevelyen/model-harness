@@ -6,7 +6,8 @@
 // The worker's protocol is in sound/pipe.py.
 import { spawn, type ChildProcess } from "node:child_process";
 import { createReadStream } from "node:fs";
-import { mkdir, rm, stat } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { mkdir, rm, stat, writeFile } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { createInterface } from "node:readline";
 import { join, resolve } from "node:path";
@@ -16,6 +17,11 @@ const HOME = fileURLToPath(new URL("../sound", import.meta.url));
 const DATA = resolve(process.env.MODEL_HARNESS_DATA || "data", "sound");
 // The first start installs the libraries and downloads the weights, many GB.
 const START_TIMEOUT = 60 * 60_000;
+const SAFE_CHAT = /^[A-Za-z0-9_-]{1,64}$/;
+// Covers are made by this model whichever one is picked. It's the only one that takes audio.
+const COVER_MODEL = "ace-step";
+// 10 minutes of 48 kHz 16-bit stereo is 115 MB.
+const MAX_UPLOAD = 130 * 1024 * 1024;
 const SAFE_NAME = /^[A-Za-z0-9_-]{1,80}\.(wav|flac)$/;
 
 export type SoundMode = "song" | "instrumental" | "effect";
@@ -48,6 +54,8 @@ export interface SoundRequest {
   steps?: number;
   seed?: number;
   format: "wav" | "flac";
+  /** The audio to cover: a file in the chat's folder, and how closely to follow it, from 0 to 1. */
+  cover?: { file: string; strength: number };
 }
 
 export interface Track {
@@ -190,6 +198,7 @@ export function makeSound(request: SoundRequest, onEvent: (event: SoundEvent) =>
         seed: request.seed,
         format: request.format,
         folder,
+        cover: request.cover && { file: join(folder, request.cover.file), strength: request.cover.strength },
         name: `${Date.now().toString(36)}-${id}`,
       })}\n`);
     });
@@ -203,7 +212,17 @@ export function makeSound(request: SoundRequest, onEvent: (event: SoundEvent) =>
 export async function handleMake(body: Partial<SoundRequest>, res: ServerResponse) {
   const model = SOUND_MODELS.find((m) => m.id === body.model);
   if (!model) return void res.writeHead(400).end(JSON.stringify({ error: "Unknown sound model" }));
-  if (!body.chatId || !/^[A-Za-z0-9_-]{1,64}$/.test(body.chatId)) return void res.writeHead(400).end(JSON.stringify({ error: "Bad chat id" }));
+  if (!body.chatId || !SAFE_CHAT.test(body.chatId)) return void res.writeHead(400).end(JSON.stringify({ error: "Bad chat id" }));
+  let cover: SoundRequest["cover"];
+  if (body.cover) {
+    const file = String(body.cover.file);
+    if (model.id !== COVER_MODEL) return void res.writeHead(400).end(JSON.stringify({ error: `${model.name} can't make covers` }));
+    if (!SAFE_NAME.test(file) || !(await stat(join(DATA, body.chatId, file)).catch(() => null))) {
+      return void res.writeHead(400).end(JSON.stringify({ error: "The audio to cover is missing" }));
+    }
+    const strength = Number(body.cover.strength);
+    cover = { file, strength: Number.isFinite(strength) ? Math.min(Math.max(strength, 0), 1) : 1 };
+  }
   const request: SoundRequest = {
     chatId: body.chatId,
     model: model.id,
@@ -215,6 +234,7 @@ export async function handleMake(body: Partial<SoundRequest>, res: ServerRespons
     steps: Number(body.steps) || undefined,
     seed: Number.isInteger(body.seed) ? body.seed : undefined,
     format: body.format === "flac" ? "flac" : "wav",
+    cover,
   };
   res.writeHead(200, { "content-type": "application/x-ndjson", "cache-control": "no-cache" });
   // A page that leaves stops hearing about the job, but it still finishes and is saved.
@@ -222,10 +242,30 @@ export async function handleMake(body: Partial<SoundRequest>, res: ServerRespons
   res.end();
 }
 
+/** POST /api/sound/upload?chat=<chat id>: a WAV file to cover, saved with the chat. Answers with its name there. */
+export async function handleUpload(req: IncomingMessage, res: ServerResponse, chatId: string) {
+  const refuse = (status: number, error: string) => void res.writeHead(status, { "content-type": "application/json", connection: "close" }).end(JSON.stringify({ error }));
+  if (!SAFE_CHAT.test(chatId)) return refuse(400, "Bad chat id");
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of req as AsyncIterable<Buffer>) {
+    size += chunk.length;
+    if (size > MAX_UPLOAD) return refuse(413, "That audio is too big");
+    chunks.push(chunk);
+  }
+  const audio = Buffer.concat(chunks);
+  if (audio.toString("latin1", 0, 4) !== "RIFF" || audio.toString("latin1", 8, 12) !== "WAVE") return refuse(400, "Not a WAV file");
+  const folder = join(DATA, chatId);
+  await mkdir(folder, { recursive: true });
+  const file = `source-${randomUUID()}.wav`;
+  await writeFile(join(folder, file), audio);
+  res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ file }));
+}
+
 /** GET /api/sound/files/<chat id>/<name>: a saved track, with ranges so the player can seek. */
 export async function serveSound(req: IncomingMessage, res: ServerResponse, path: string) {
   const [chatId, name] = path.split("/");
-  if (!chatId || !/^[A-Za-z0-9_-]{1,64}$/.test(chatId) || !name || !SAFE_NAME.test(name)) return void res.writeHead(400).end();
+  if (!chatId || !SAFE_CHAT.test(chatId) || !name || !SAFE_NAME.test(name)) return void res.writeHead(400).end();
   const file = join(DATA, chatId, name);
   const info = await stat(file).catch(() => null);
   if (!info) return void res.writeHead(404).end();

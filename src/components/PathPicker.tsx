@@ -40,7 +40,7 @@ export function PathPicker({ mode = "folder", initial, executables, onPick, onCl
 
   const create = async () => {
     if (!listing || !newName?.trim()) return;
-    const res = await fetch("/api/fs/mkdir", {
+    const res = await fetch("api/fs/mkdir", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ parent: listing.path, name: newName }),
@@ -53,7 +53,7 @@ export function PathPicker({ mode = "folder", initial, executables, onPick, onCl
 
   useEffect(() => {
     const controller = new AbortController();
-    fetch(`/api/fs/folders?dir=${encodeURIComponent(dir)}${mode === "file" ? "&files" : ""}`, { signal: controller.signal })
+    fetch(`api/fs/folders?dir=${encodeURIComponent(dir)}${mode === "file" ? "&files" : ""}`, { signal: controller.signal })
       .then(async (res) => {
         if (!res.ok) throw new Error(await errorText(res));
         const next: Listing = await res.json();

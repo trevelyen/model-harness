@@ -203,7 +203,7 @@ function AccentChoice() {
 
 /** Asks the daemon to restart itself and Vite. */
 async function requestRestart() {
-  const res = await fetch("/api/restart?target=all", { method: "POST" });
+  const res = await fetch("api/restart?target=all", { method: "POST" });
   if (!res.ok) throw new Error(await errorText(res));
 }
 
@@ -215,7 +215,7 @@ async function reloadWhenBack() {
   while (Date.now() < deadline) {
     try {
       // Through the page's own /api: it fails until the new daemon answers.
-      if ((await fetch("/api/local/status")).ok) return window.location.reload();
+      if ((await fetch("api/local/status")).ok) return window.location.reload();
     } catch {
       // Still restarting.
     }

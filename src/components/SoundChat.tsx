@@ -1,9 +1,9 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useSheet } from "./Composer";
 import { Segmented } from "./Segmented";
-import { AlertIcon, ArrowUpIcon, DownloadIcon, PauseIcon, PlayIcon, RefreshIcon, SettingsIcon } from "./Icons";
-import { updateSound, useStore, type Conversation, type Message, type SoundMode, type SoundTrack } from "../state/store";
-import { makeSound, modelFor, SOUND_MODELS, trackUrl } from "../sound/client";
+import { ActivityIcon, AlertIcon, ArrowUpIcon, DownloadIcon, PauseIcon, PlayIcon, PlusIcon, RefreshIcon, SettingsIcon, XIcon } from "./Icons";
+import { getState, updateSound, useStore, type Conversation, type Message, type SoundMode, type SoundTrack } from "../state/store";
+import { makeSound, modelFor, readCover, saveCover, SOUND_MODELS, trackUrl, type CoverSource } from "../sound/client";
 
 const MODES = [
   { value: "song", label: "Song", title: "Vocals sung over music, from your lyrics" },
@@ -19,6 +19,9 @@ const LENGTHS: Record<SoundMode, number[]> = {
   instrumental: [30, 60, 120, 180, 240],
   effect: [3, 6, 12, 30, 47],
 };
+
+// What a dragged take carries: its CoverSource, as JSON.
+const TAKE_TYPE = "application/x-model-harness-take";
 
 const BARS = 90;
 
@@ -73,7 +76,15 @@ function TrackCard({ conversationId, track, take, onMore }: { conversationId: st
   };
 
   return (
-    <div className={`sound-track ${on ? "is-playing" : ""}`}>
+    <div
+      className={`sound-track ${on ? "is-playing" : ""}`}
+      draggable
+      onDragStart={(e) => {
+        const source: CoverSource = { name: `Take ${take + 1}, seed ${track.seed}`, seconds: track.seconds, file: track.file };
+        e.dataTransfer.setData(TAKE_TYPE, JSON.stringify(source));
+        e.dataTransfer.effectAllowed = "copy";
+      }}
+    >
       <audio
         ref={audio} src={url} preload="metadata"
         onPlay={() => setOn(true)} onPause={() => setOn(false)} onEnded={() => setAt(0)}
@@ -164,13 +175,13 @@ function SoundThread({ conversation }: { conversation: Conversation }) {
                   {m.content}
                   {m.sound?.lyrics && <pre className="sound-lyrics">{m.sound.lyrics}</pre>}
                 </div>
-                {m.sound && <span className="voice-time">{MODE_LABEL[m.sound.mode]} - {lengthLabel(m.sound.seconds)}</span>}
+                {m.sound && <span className="voice-time">{m.sound.cover ? `Cover of ${m.sound.cover.name}` : MODE_LABEL[m.sound.mode]} - {lengthLabel(m.sound.seconds)}</span>}
               </div>
             );
           }
           const ask = messages[i - 1];
           const again = () =>
-            ask?.sound && void makeSound(conversation.id, { prompt: ask.content, mode: ask.sound.mode, seconds: ask.sound.seconds, lyrics: ask.sound.lyrics });
+            ask?.sound && void makeSound(conversation.id, { prompt: ask.content, mode: ask.sound.mode, seconds: ask.sound.seconds, lyrics: ask.sound.lyrics, cover: ask.sound.cover });
           const tracks = m.sound?.tracks ?? [];
           return (
             <div key={m.id} className="message sound-reply">
@@ -219,7 +230,7 @@ function SoundSettings() {
         ))}
       </div>
       <p className="composer-sheet-note">
-        Instrumentals are made by {sound.songModel === "ace-music-flash" ? "ACE Music Flash" : "ACE-Step 1.5"}, and effects by Stable Audio Open.
+        Instrumentals are made by {sound.songModel === "ace-music-flash" ? "ACE Music Flash" : "ACE-Step 1.5"}, effects by Stable Audio Open, and covers by ACE-Step 1.5.
         ACE Music Flash is from <a href="https://acemusic.ai" target="_blank" rel="noreferrer">ACE Music</a>.
       </p>
       <div className="voice-field">
@@ -257,7 +268,15 @@ function SoundComposer({ conversationId }: { conversationId: string }) {
   const sound = useStore((s) => s.sound);
   const [prompt, setPrompt] = useState("");
   const [lyrics, setLyrics] = useState("");
+  const [cover, setCover] = useState<CoverSource | null>(null);
+  const [coverError, setCoverError] = useState("");
+  const [dropping, setDropping] = useState(false);
+  const [busy, setBusy] = useState(false);
   const promptRef = useRef<HTMLTextAreaElement>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
+  // Counts what was picked, so a slow file doesn't replace one picked after it.
+  const picks = useRef(0);
+  const strength = sound.coverStrength ?? 1;
   const mode = sound.mode;
   const longest = SOUND_MODELS[modelFor(mode, sound)].longest;
   const lengths = LENGTHS[mode].filter((l) => l <= longest);
@@ -270,9 +289,76 @@ function SoundComposer({ conversationId }: { conversationId: string }) {
     el.style.height = `${Math.min(el.scrollHeight, 240)}px`;
   }, [prompt]);
 
-  const submit = () => {
-    if (!prompt.trim()) return;
-    void makeSound(conversationId, { prompt: prompt.trim(), mode, seconds, lyrics: lyrics.trim() });
+  const pick = async (from: File | CoverSource) => {
+    const mine = ++picks.current;
+    setCoverError("");
+    try {
+      const source = from instanceof File ? await readCover(from) : from;
+      if (mine !== picks.current) return;
+      setCover(source);
+      // An effect can't be a cover.
+      if (getState().sound.mode === "effect") updateSound({ mode: "song" });
+    } catch (error) {
+      if (mine === picks.current) setCoverError((error as Error).message);
+    }
+  };
+
+  const clearCover = () => {
+    picks.current++;
+    setCover(null);
+    setCoverError("");
+  };
+
+  // Drops count anywhere on the page: a file that misses the message box would open in place of the app.
+  useEffect(() => {
+    const takes = (e: DragEvent) => !!e.dataTransfer && (e.dataTransfer.types.includes("Files") || e.dataTransfer.types.includes(TAKE_TYPE));
+    const over = (e: DragEvent) => {
+      if (!takes(e)) return;
+      e.preventDefault();
+      e.dataTransfer!.dropEffect = "copy";
+      setDropping(true);
+    };
+    const leave = (e: DragEvent) => {
+      if (!e.relatedTarget) setDropping(false);
+    };
+    const end = () => setDropping(false);
+    const drop = (e: DragEvent) => {
+      setDropping(false);
+      if (!takes(e)) return;
+      e.preventDefault();
+      const take = e.dataTransfer!.getData(TAKE_TYPE);
+      const file = e.dataTransfer!.files[0];
+      if (take) void pick(JSON.parse(take) as CoverSource);
+      else if (file) void pick(file);
+    };
+    window.addEventListener("dragover", over);
+    window.addEventListener("dragleave", leave);
+    window.addEventListener("dragend", end);
+    window.addEventListener("drop", drop);
+    return () => {
+      window.removeEventListener("dragover", over);
+      window.removeEventListener("dragleave", leave);
+      window.removeEventListener("dragend", end);
+      window.removeEventListener("drop", drop);
+    };
+  }, []);
+
+  const submit = async () => {
+    if (!prompt.trim() || busy) return;
+    const ask = { prompt: prompt.trim(), mode, seconds, lyrics: lyrics.trim() };
+    if (cover) {
+      setBusy(true);
+      setCoverError("");
+      try {
+        const file = await saveCover(conversationId, cover);
+        void makeSound(conversationId, { ...ask, seconds: Math.round(cover.seconds), cover: { file, name: cover.name, strength } });
+      } catch (error) {
+        return setCoverError((error as Error).message);
+      } finally {
+        setBusy(false);
+      }
+      clearCover();
+    } else void makeSound(conversationId, ask);
     setPrompt("");
     setLyrics("");
   };
@@ -285,17 +371,36 @@ function SoundComposer({ conversationId }: { conversationId: string }) {
             <SoundSettings />
           </div>
         </div>
-        <form className="composer voice-composer" onSubmit={(e) => { e.preventDefault(); submit(); }}>
+        <form className={`composer voice-composer ${dropping ? "is-dropping" : ""}`} onSubmit={(e) => { e.preventDefault(); void submit(); }}>
+          {dropping && <div className="sound-drop">Drop audio to cover it</div>}
+          {cover && (
+            <div className="sound-cover">
+              <ActivityIcon size={15} />
+              <span className="sound-cover-name" title={cover.name}>Cover of {cover.name}</span>
+              <span className="sound-time">{clock(cover.seconds)}</span>
+              <label title="Lower keeps less of the original's melody and structure">
+                Follow it
+                <input
+                  type="range" min={10} max={100} step={5} value={Math.round(strength * 100)}
+                  onChange={(e) => updateSound({ coverStrength: Number(e.target.value) / 100 })}
+                />
+                <em>{Math.round(strength * 100)}%</em>
+              </label>
+              <button type="button" className="icon-button" aria-label="Remove" title="Remove" onClick={clearCover}><XIcon size={14} /></button>
+              {modelFor(mode, sound) !== "ace-step" && <small>Made by ACE-Step 1.5, the model here that can cover audio.</small>}
+            </div>
+          )}
+          {coverError && <p className="sound-cover-error" role="alert">{coverError}</p>}
           <textarea
             ref={promptRef}
             rows={1}
             value={prompt}
-            placeholder={mode === "effect" ? "Describe the sound" : "Describe the style: genre, instruments, mood, tempo"}
+            placeholder={mode === "effect" ? "Describe the sound" : cover ? "Describe the style of the cover" : "Describe the style: genre, instruments, mood, tempo"}
             onChange={(e) => setPrompt(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
                 e.preventDefault();
-                submit();
+                void submit();
               }
             }}
           />
@@ -319,15 +424,33 @@ function SoundComposer({ conversationId }: { conversationId: string }) {
             >
               <SettingsIcon size={16} />
             </button>
-            <Segmented label="What to make" value={mode} onChange={(next) => updateSound({ mode: next })} options={MODES} />
+            <button type="button" className="icon-button" aria-label="Pick audio to cover" title="Pick audio to cover, or drop it here" onClick={() => fileRef.current!.click()}>
+              <PlusIcon size={16} />
+            </button>
+            <input
+              ref={fileRef} type="file" accept="audio/*" hidden
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                e.target.value = ""; // so the same file can be picked again
+                if (file) void pick(file);
+              }}
+            />
+            <Segmented
+              label="What to make" value={mode} options={MODES}
+              onChange={(next) => {
+                if (next === "effect") clearCover();
+                updateSound({ mode: next });
+              }}
+            />
             <div className="topbar-spacer" />
-            <select
+            {/* A cover is as long as what it covers. */}
+            {!cover && <select
               className="sound-length" aria-label="Length" value={seconds}
               onChange={(e) => updateSound({ seconds: { ...sound.seconds, [mode]: Number(e.target.value) } })}
             >
               {lengths.map((l) => <option key={l} value={l}>{lengthLabel(l)}</option>)}
-            </select>
-            <button type="submit" className="send" aria-label="Make" disabled={!prompt.trim()}>
+            </select>}
+            <button type="submit" className="send" aria-label="Make" disabled={!prompt.trim() || busy}>
               <ArrowUpIcon size={18} />
             </button>
           </div>

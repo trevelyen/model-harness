@@ -238,8 +238,8 @@ export async function runPi(run: PiRunRequest, endpoint: PiEndpoint, res: Server
   // The list is exact: anything left out, built in or from an extension, is off.
   if (run.tools) args.push(...(run.tools.length ? ["--tools", run.tools.join(",")] : ["--no-tools"]));
   const command = expandHome(run.command?.trim() || "pi");
-  // The app's ports stay out of pi's environment, so nothing it starts can take them.
-  const { PORT: _port, HOST: _host, API_PORT: apiPort, ...env } = process.env;
+  // The app's ports and base path stay out of pi's environment, so nothing it starts can take them.
+  const { PORT: _port, HOST: _host, MODEL_HARNESS_BASE_PATH: _base, API_PORT: apiPort, ...env } = process.env;
   const child = spawn(command, args, {
     cwd,
     stdio: ["pipe", "pipe", "pipe"],
